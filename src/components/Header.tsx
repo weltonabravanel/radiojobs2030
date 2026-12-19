@@ -29,7 +29,16 @@ interface RawRadioStation {
   genre?: string;
 }
 
+interface PersistedSnapshot<T> {
+  expiresAt: number;
+  label: string;
+  data: T;
+}
+
 const MAX_ACCESSES = 1_000_000;
+const TTL_24H_MS = 24 * 60 * 60 * 1000;
+const STORAGE_FEED_KEY = 'rj_catalog_24h_v1';
+const STORAGE_STATS_PREFIX = 'rj_stats_24h_v1_';
 
 const decodeSegments = (encoded: string[]): string =>
   encoded.map((part) => atob(part)).join('');
@@ -60,6 +69,34 @@ const shuffleArray = <T,>(items: T[]): T[] => {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+};
+
+const readSnapshot = <T,>(key: string): PersistedSnapshot<T> | null => {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PersistedSnapshot<T>;
+    if (!parsed || typeof parsed.expiresAt !== 'number' || Date.now() >= parsed.expiresAt) {
+      window.localStorage.removeItem(key);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const writeSnapshot = <T,>(key: string, label: string, data: T): void => {
+  try {
+    const payload: PersistedSnapshot<T> = {
+      expiresAt: Date.now() + TTL_24H_MS,
+      label,
+      data,
+    };
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // ignora quota/modo privado
+  }
 };
 
 const formatDuration = (totalMinutes: number) => {
@@ -107,7 +144,6 @@ const getAccessRangeByGenre = (genre: string): [number, number] => {
 
 const rollRandomAccessesByGenre = (genre: string): number => {
   const [minRange, maxRange] = getAccessRangeByGenre(genre);
-  // Distribuição com leve viés aleatório para evitar concentração apenas no teto
   const skew = Math.pow(Math.random(), randomInt(1, 2) === 1 ? 1.15 : 1.65);
   const raw = Math.round(minRange + skew * (maxRange - minRange));
   const jitter = randomInt(-4_500, 4_500);
@@ -143,9 +179,8 @@ const Header: React.FC = () => {
   const [consultationCount, setConsultationCount] = useState(0);
   const [loadingStats, setLoadingStats] = useState(false);
   const [fetchProgress, setFetchProgress] = useState('');
-  const [statsSource, setStatsSource] = useState('Índice Global');
+  const [statsSource, setStatsSource] = useState('Índice Global · 24h');
 
-  const cachedFeedRef = useRef<{ stations: RawRadioStation[]; label: string } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const radioContext = useRadio() as {
@@ -224,7 +259,7 @@ const Header: React.FC = () => {
     return null;
   };
 
-  const buildStatsSample = (stations: RawRadioStation[]): RadioStatItem[] => {
+  const buildStatsSample = (stations: RawRadioStation[], scopeKey: string): RadioStatItem[] => {
     const pool = stations.length > 0 ? stations : FALLBACK_RADIOS;
     const shuffled = shuffleArray(pool);
     const minSample = Math.min(10, shuffled.length);
@@ -235,13 +270,14 @@ const Header: React.FC = () => {
         : randomInt(minSample, maxSample);
 
     return shuffled.slice(0, sampleSize).map((item, idx) => {
+      const baseKey = normalizeStationKey(item, idx);
       const genre = extractGenre(item);
       const accesses = rollRandomAccessesByGenre(genre);
       const avgMinutes = randomInt(5, 180);
       const totalMinutes = accesses * avgMinutes;
 
       return {
-        id: `${normalizeStationKey(item, idx)}-${Date.now()}-${idx}`,
+        id: `${scopeKey}-${baseKey}-${idx}`,
         name: (item.name || `Rádio ${idx + 1}`).trim(),
         country: (item.country || 'Brasil').trim(),
         genre,
@@ -253,11 +289,19 @@ const Header: React.FC = () => {
   };
 
   const consultStats = async (options?: {
-    forceRefresh?: boolean;
     simplifiedName?: string;
   }) => {
-    const forceRefresh = Boolean(options?.forceRefresh);
-    const simplifiedName = options?.simplifiedName?.trim();
+    const simplifiedName = options?.simplifiedName?.trim() || '';
+    const scopeKey = simplifiedName ? simplifiedName.toLowerCase() : 'default';
+    const statsStorageKey = `${STORAGE_STATS_PREFIX}${scopeKey}`;
+
+    const cachedStats = readSnapshot<RadioStatItem[]>(statsStorageKey);
+    if (cachedStats && Array.isArray(cachedStats.data) && cachedStats.data.length > 0) {
+      setStatsSource(`${cachedStats.label} · fixo 24h`);
+      setRadioStats(cachedStats.data);
+      setConsultationCount((prev) => prev + 1);
+      return;
+    }
 
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -277,26 +321,36 @@ const Header: React.FC = () => {
         if (controller.signal.aborted) return;
 
         if (result && result.stations.length > 0) {
-          setStatsSource(`Catálogo · ${result.label}`);
-          setRadioStats(buildStatsSample(result.stations));
+          const generated = buildStatsSample(result.stations, scopeKey);
+          const sourceLabel = `Catálogo · ${result.label}`;
+          writeSnapshot(statsStorageKey, sourceLabel, generated);
+          setStatsSource(`${sourceLabel} · fixo 24h`);
+          setRadioStats(generated);
         } else {
           const localMatches = contextRadios.filter((r) =>
             (r.name || '').toLowerCase().includes(simplifiedName.toLowerCase())
           );
-          setStatsSource('Base local');
-          setRadioStats(buildStatsSample(localMatches));
+          const generated = buildStatsSample(localMatches, scopeKey);
+          const sourceLabel = 'Base local';
+          writeSnapshot(statsStorageKey, sourceLabel, generated);
+          setStatsSource(`${sourceLabel} · fixo 24h`);
+          setRadioStats(generated);
         }
         setConsultationCount((prev) => prev + 1);
         return;
       }
 
-      if (!forceRefresh && cachedFeedRef.current?.stations.length) {
+      const cachedFeed = readSnapshot<RawRadioStation[]>(STORAGE_FEED_KEY);
+      if (cachedFeed && Array.isArray(cachedFeed.data) && cachedFeed.data.length > 0) {
         const combined = deduplicateRadios([
           ...contextRadios,
-          ...cachedFeedRef.current.stations,
+          ...cachedFeed.data,
         ]).slice(0, BATCH_LIMIT);
-        setStatsSource(`Catálogo · ${cachedFeedRef.current.label}`);
-        setRadioStats(buildStatsSample(combined));
+        const generated = buildStatsSample(combined, scopeKey);
+        const sourceLabel = `Catálogo · ${cachedFeed.label}`;
+        writeSnapshot(statsStorageKey, sourceLabel, generated);
+        setStatsSource(`${sourceLabel} · fixo 24h`);
+        setRadioStats(generated);
         setConsultationCount((prev) => prev + 1);
         return;
       }
@@ -305,19 +359,28 @@ const Header: React.FC = () => {
       if (controller.signal.aborted) return;
 
       if (result && result.stations.length > 0) {
-        cachedFeedRef.current = result;
+        writeSnapshot(STORAGE_FEED_KEY, result.label, result.stations);
         const combined = deduplicateRadios([
           ...contextRadios,
           ...result.stations,
         ]).slice(0, BATCH_LIMIT);
-        setStatsSource(`Catálogo · ${result.label}`);
-        setRadioStats(buildStatsSample(combined));
+        const generated = buildStatsSample(combined, scopeKey);
+        const sourceLabel = `Catálogo · ${result.label}`;
+        writeSnapshot(statsStorageKey, sourceLabel, generated);
+        setStatsSource(`${sourceLabel} · fixo 24h`);
+        setRadioStats(generated);
       } else if (contextRadios.length > 0) {
-        setStatsSource('Rádios do portal');
-        setRadioStats(buildStatsSample(contextRadios.slice(0, BATCH_LIMIT)));
+        const generated = buildStatsSample(contextRadios.slice(0, BATCH_LIMIT), scopeKey);
+        const sourceLabel = 'Rádios do portal';
+        writeSnapshot(statsStorageKey, sourceLabel, generated);
+        setStatsSource(`${sourceLabel} · fixo 24h`);
+        setRadioStats(generated);
       } else {
-        setStatsSource('Reserva local');
-        setRadioStats(buildStatsSample(FALLBACK_RADIOS));
+        const generated = buildStatsSample(FALLBACK_RADIOS, scopeKey);
+        const sourceLabel = 'Reserva local';
+        writeSnapshot(statsStorageKey, sourceLabel, generated);
+        setStatsSource(`${sourceLabel} · fixo 24h`);
+        setRadioStats(generated);
       }
 
       setConsultationCount((prev) => prev + 1);
@@ -333,7 +396,7 @@ const Header: React.FC = () => {
     setMobileMenuOpen(false);
     setStatsSearch('');
     setStatsModalOpen(true);
-    void consultStats({ forceRefresh: false });
+    void consultStats();
   };
 
   const closeStatsModal = () => {
@@ -365,7 +428,7 @@ const Header: React.FC = () => {
         )
       : radioStats;
 
-    if (sortBy === 'random') return shuffleArray(list);
+    if (sortBy === 'random') return list;
 
     return [...list].sort((a, b) =>
       sortBy === 'accesses' ? b.accesses - a.accesses : b.totalMinutes - a.totalMinutes
@@ -693,20 +756,20 @@ const Header: React.FC = () => {
                 <button
                   type="button"
                   disabled={loadingStats}
-                  onClick={() => void consultStats({ forceRefresh: false })}
+                  onClick={() => void consultStats({ simplifiedName: statsSearch })}
                   className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors"
                 >
                   <Shuffle size={15} />
-                  <span>Sortear de novo</span>
+                  <span>Manter 24h</span>
                 </button>
                 <button
                   type="button"
                   disabled={loadingStats}
-                  onClick={() => void consultStats({ forceRefresh: true })}
+                  onClick={() => void consultStats({ simplifiedName: statsSearch })}
                   className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors"
                 >
                   <RefreshCw size={15} className={loadingStats ? 'animate-spin' : ''} />
-                  <span>Atualizar</span>
+                  <span>Verificar</span>
                 </button>
                 <button
                   type="button"
