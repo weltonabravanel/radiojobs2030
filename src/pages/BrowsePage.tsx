@@ -46,6 +46,8 @@ interface CountryOption {
 
 interface StationEngagement {
   listeners: number;
+  anchorListeners: number;
+  phase: number;
   likes: number;
   dislikes: number;
   userVote: 'like' | 'dislike' | null;
@@ -320,6 +322,7 @@ const RADIO_BROWSER_MIRRORS = [
 
 const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const STORAGE_VOTES_KEY = 'radiojobs_browse_votes_v1';
+const AUDIENCE_INTERVAL_MS = 20000;
 
 const clampListeners = (value: number) => Math.max(10, Math.min(2875, Math.round(value)));
 
@@ -339,6 +342,17 @@ const buildBaseListeners = (station: ExtendedRadioStation): number => {
   const spread = (seed % 900) / 900;
   const base = 140 + normalizedPopularity * 1950 + spread * 540;
   return clampListeners(base);
+};
+
+const computeSmoothOscillation = (
+  anchorListeners: number,
+  phase: number,
+  isCurrentLive: boolean
+): number => {
+  // Ondulação suave (~±4% a ±7%) em torno da âncora de cada estação, dentro de [10, 2875]
+  const wave = Math.sin(phase) * 0.055 + Math.sin(phase * 0.43) * 0.025;
+  const liveBoost = isCurrentLive ? anchorListeners * 0.03 : 0;
+  return clampListeners(anchorListeners * (1 + wave) + liveBoost);
 };
 
 const buildBaseLikes = (station: ExtendedRadioStation, listeners: number): number => {
@@ -458,7 +472,7 @@ const BrowsePage: React.FC = () => {
     };
   }, []);
 
-  // Oscilação periódica de audiência entre 10 e 2875 ouvintes
+  // Oscilação suave da audiência a cada 20 segundos (10 a 2875 ouvintes)
   useEffect(() => {
     if (stations.length === 0) return;
 
@@ -472,15 +486,20 @@ const BrowsePage: React.FC = () => {
 
           const isCurrentLive =
             activeStation?.stationuuid === id && isAudioPlaying && !isPlayingAd;
-          const delta = Math.floor(Math.random() * 65) - 30 + (isCurrentLive ? 14 : 0);
+          const nextPhase = current.phase + 0.55;
+          const drift = Math.floor(Math.random() * 19) - 9;
+          const nextAnchor = clampListeners(current.anchorListeners + drift);
+
           next[id] = {
             ...current,
-            listeners: clampListeners(current.listeners + delta),
+            phase: nextPhase,
+            anchorListeners: nextAnchor,
+            listeners: computeSmoothOscillation(nextAnchor, nextPhase, isCurrentLive),
           };
         }
         return next;
       });
-    }, 3500);
+    }, AUDIENCE_INTERVAL_MS);
 
     return () => window.clearInterval(intervalId);
   }, [stations, activeStation?.stationuuid, isAudioPlaying, isPlayingAd]);
@@ -578,13 +597,17 @@ const BrowsePage: React.FC = () => {
 
       const nextEngagement: Record<string, StationEngagement> = {};
       for (const st of valid) {
-        const listeners = buildBaseListeners(st);
+        const anchorListeners = buildBaseListeners(st);
+        const phase = (hashString(`${st.stationuuid}-phase`) % 628) / 100;
+        const listeners = computeSmoothOscillation(anchorListeners, phase, false);
         const baseLikes = buildBaseLikes(st, listeners);
         const baseDislikes = buildBaseDislikes(st, baseLikes);
         const savedVote = savedVotes[st.stationuuid] || null;
 
         nextEngagement[st.stationuuid] = {
           listeners,
+          anchorListeners,
+          phase,
           likes: baseLikes + (savedVote === 'like' ? 1 : 0),
           dislikes: baseDislikes + (savedVote === 'dislike' ? 1 : 0),
           userVote: savedVote,
@@ -851,8 +874,11 @@ const BrowsePage: React.FC = () => {
             const homepageUrl = normalizeHomepageUrl(station.homepage);
             const locationLabel = formatStationLocation(station);
 
+            const anchorFallback = buildBaseListeners(station);
             const engagement = engagementMap[station.stationuuid] || {
-              listeners: buildBaseListeners(station),
+              listeners: anchorFallback,
+              anchorListeners: anchorFallback,
+              phase: 0,
               likes: 1200,
               dislikes: 34,
               userVote: null,
@@ -949,7 +975,9 @@ const BrowsePage: React.FC = () => {
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-[11px] font-bold tabular-nums">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                     <Users className="w-3.5 h-3.5" />
-                    <span>{engagement.listeners.toLocaleString('pt-BR')} ouvintes</span>
+                    <span className="transition-all duration-700">
+                      {engagement.listeners.toLocaleString('pt-BR')} ouvintes
+                    </span>
                   </div>
 
                   <div className="flex items-center gap-1.5">
