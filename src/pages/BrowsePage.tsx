@@ -322,6 +322,7 @@ const RADIO_BROWSER_MIRRORS = [
 
 const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const STORAGE_VOTES_KEY = 'radiojobs_browse_votes_v1';
+const STORAGE_LAST_AUDIENCE_KEY = 'radiojobs_last_audience_v1';
 const AUDIENCE_INTERVAL_MS = 20000;
 
 const clampListeners = (value: number) => Math.max(10, Math.min(2875, Math.round(value)));
@@ -335,24 +336,55 @@ const hashString = (input: string): number => {
   return Math.abs(hash >>> 0);
 };
 
-const buildBaseListeners = (station: ExtendedRadioStation): number => {
-  const seed = hashString(station.stationuuid || station.name || 'radio');
+// Entropia por sessão/acesso (não depende de seed fixo da rádio, para nunca repetir no próximo acesso)
+const getFreshSessionEntropy = (): number => {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    crypto.getRandomValues(buf);
+    return buf[0] / 0xffffffff;
+  }
+  return Math.random();
+};
+
+const pickFreshListeners = (
+  station: ExtendedRadioStation,
+  previousValue?: number
+): number => {
   const popularityScore = Number(station.clickcount || 0) + Number(station.votes || 0) * 18;
   const normalizedPopularity = Math.min(1, Math.log10(popularityScore + 10) / 5.4);
-  const spread = (seed % 900) / 900;
-  const base = 140 + normalizedPopularity * 1950 + spread * 540;
-  return clampListeners(base);
+
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const r1 = getFreshSessionEntropy();
+    const r2 = getFreshSessionEntropy();
+    // Mistura peso da popularidade com variação ampla entre 10 e 2875
+    const weighted =
+      (10 + r1 * 2865) * 0.68 +
+      (120 + normalizedPopularity * 1800 + r2 * 900) * 0.32;
+    const candidate = clampListeners(weighted);
+    if (previousValue === undefined || candidate !== previousValue) {
+      return candidate;
+    }
+  }
+
+  const fallback = previousValue === 2875 ? 2874 : (previousValue ?? 1420) + 1;
+  return clampListeners(fallback);
 };
 
 const computeSmoothOscillation = (
   anchorListeners: number,
   phase: number,
-  isCurrentLive: boolean
+  isCurrentLive: boolean,
+  previousListeners?: number
 ): number => {
-  // Ondulação suave (~±4% a ±7%) em torno da âncora de cada estação, dentro de [10, 2875]
   const wave = Math.sin(phase) * 0.055 + Math.sin(phase * 0.43) * 0.025;
+  const jitter = (getFreshSessionEntropy() - 0.5) * 0.04;
   const liveBoost = isCurrentLive ? anchorListeners * 0.03 : 0;
-  return clampListeners(anchorListeners * (1 + wave) + liveBoost);
+  let candidate = clampListeners(anchorListeners * (1 + wave + jitter) + liveBoost);
+
+  if (previousListeners !== undefined && candidate === previousListeners) {
+    candidate = clampListeners(previousListeners + (previousListeners >= 2875 ? -7 : 7));
+  }
+  return candidate;
 };
 
 const buildBaseLikes = (station: ExtendedRadioStation, listeners: number): number => {
@@ -472,6 +504,22 @@ const BrowsePage: React.FC = () => {
     };
   }, []);
 
+  // Persiste a última audiência exibida para garantir número diferente no próximo acesso
+  useEffect(() => {
+    const entries = Object.entries(engagementMap);
+    if (entries.length === 0) return;
+    try {
+      const snapshot: Record<string, number> = {};
+      for (const [id, data] of entries) {
+        snapshot[id] = data.listeners;
+      }
+      sessionStorage.setItem(STORAGE_LAST_AUDIENCE_KEY, JSON.stringify(snapshot));
+      localStorage.setItem(STORAGE_LAST_AUDIENCE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // ignore storage errors
+    }
+  }, [engagementMap]);
+
   // Oscilação suave da audiência a cada 20 segundos (10 a 2875 ouvintes)
   useEffect(() => {
     if (stations.length === 0) return;
@@ -487,14 +535,19 @@ const BrowsePage: React.FC = () => {
           const isCurrentLive =
             activeStation?.stationuuid === id && isAudioPlaying && !isPlayingAd;
           const nextPhase = current.phase + 0.55;
-          const drift = Math.floor(Math.random() * 19) - 9;
+          const drift = Math.floor(getFreshSessionEntropy() * 25) - 12;
           const nextAnchor = clampListeners(current.anchorListeners + drift);
 
           next[id] = {
             ...current,
             phase: nextPhase,
             anchorListeners: nextAnchor,
-            listeners: computeSmoothOscillation(nextAnchor, nextPhase, isCurrentLive),
+            listeners: computeSmoothOscillation(
+              nextAnchor,
+              nextPhase,
+              isCurrentLive,
+              current.listeners
+            ),
           };
         }
         return next;
@@ -503,6 +556,48 @@ const BrowsePage: React.FC = () => {
 
     return () => window.clearInterval(intervalId);
   }, [stations, activeStation?.stationuuid, isAudioPlaying, isPlayingAd]);
+
+  // Ao abrir/trocar de rádio no player, sorteia uma audiência nova diferente da anterior
+  const rollPlayerAudienceOnAccess = useCallback((stationuuid: string, station?: ExtendedRadioStation) => {
+    setEngagementMap((prev) => {
+      const current = prev[stationuuid];
+      const previousListeners = current?.listeners;
+      const freshAnchor = station
+        ? pickFreshListeners(station, previousListeners)
+        : clampListeners(10 + getFreshSessionEntropy() * 2865);
+      const nextPhase = (current?.phase ?? 0) + 1.1;
+      const freshListeners = computeSmoothOscillation(
+        freshAnchor,
+        nextPhase,
+        true,
+        previousListeners
+      );
+
+      if (current) {
+        return {
+          ...prev,
+          [stationuuid]: {
+            ...current,
+            anchorListeners: freshAnchor,
+            phase: nextPhase,
+            listeners: freshListeners,
+          },
+        };
+      }
+
+      return {
+        ...prev,
+        [stationuuid]: {
+          listeners: freshListeners,
+          anchorListeners: freshAnchor,
+          phase: nextPhase,
+          likes: 1200,
+          dislikes: 34,
+          userVote: null,
+        },
+      };
+    });
+  }, []);
 
   const handleVote = (
     e: React.MouseEvent,
@@ -595,11 +690,23 @@ const BrowsePage: React.FC = () => {
         savedVotes = {};
       }
 
+      let previousAudience: Record<string, number> = {};
+      try {
+        const sessionRaw = sessionStorage.getItem(STORAGE_LAST_AUDIENCE_KEY);
+        const localRaw = localStorage.getItem(STORAGE_LAST_AUDIENCE_KEY);
+        const parsedLocal = localRaw ? JSON.parse(localRaw) : {};
+        const parsedSession = sessionRaw ? JSON.parse(sessionRaw) : {};
+        previousAudience = { ...parsedLocal, ...parsedSession };
+      } catch {
+        previousAudience = {};
+      }
+
       const nextEngagement: Record<string, StationEngagement> = {};
       for (const st of valid) {
-        const anchorListeners = buildBaseListeners(st);
-        const phase = (hashString(`${st.stationuuid}-phase`) % 628) / 100;
-        const listeners = computeSmoothOscillation(anchorListeners, phase, false);
+        const lastValue = previousAudience[st.stationuuid];
+        const anchorListeners = pickFreshListeners(st, lastValue);
+        const phase = getFreshSessionEntropy() * Math.PI * 2;
+        const listeners = computeSmoothOscillation(anchorListeners, phase, false, lastValue);
         const baseLikes = buildBaseLikes(st, listeners);
         const baseDislikes = buildBaseDislikes(st, baseLikes);
         const savedVote = savedVotes[st.stationuuid] || null;
@@ -631,6 +738,8 @@ const BrowsePage: React.FC = () => {
   const playWithLocalPlayer = async (station: ExtendedRadioStation) => {
     const streamUrl = station.url_resolved || station.url;
     if (!streamUrl || !audioRef.current) return;
+
+    rollPlayerAudienceOnAccess(station.stationuuid, station);
 
     if (localActiveStation?.stationuuid === station.stationuuid) {
       if (localIsPlaying) {
@@ -664,6 +773,8 @@ const BrowsePage: React.FC = () => {
 
   const startStationDirect = useCallback(
     async (station: ExtendedRadioStation) => {
+      rollPlayerAudienceOnAccess(station.stationuuid, station);
+
       const isSameInContext = currentStation?.stationuuid === station.stationuuid;
       if (isSameInContext && typeof togglePlay === 'function') {
         togglePlay();
@@ -686,7 +797,7 @@ const BrowsePage: React.FC = () => {
       await playWithLocalPlayer(station);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [currentStation, togglePlay, playStation]
+    [currentStation, togglePlay, playStation, rollPlayerAudienceOnAccess]
   );
 
   const finishAdAndPlayStation = useCallback(
@@ -711,6 +822,8 @@ const BrowsePage: React.FC = () => {
   );
 
   const handlePlayStationClick = (station: ExtendedRadioStation) => {
+    rollPlayerAudienceOnAccess(station.stationuuid, station);
+
     const isSame =
       currentStation?.stationuuid === station.stationuuid ||
       localActiveStation?.stationuuid === station.stationuuid;
@@ -874,7 +987,7 @@ const BrowsePage: React.FC = () => {
             const homepageUrl = normalizeHomepageUrl(station.homepage);
             const locationLabel = formatStationLocation(station);
 
-            const anchorFallback = buildBaseListeners(station);
+            const anchorFallback = pickFreshListeners(station);
             const engagement = engagementMap[station.stationuuid] || {
               listeners: anchorFallback,
               anchorListeners: anchorFallback,
@@ -1092,7 +1205,12 @@ const BrowsePage: React.FC = () => {
               />
               <div className="min-w-0">
                 <p className="text-xs text-green-400 font-bold uppercase flex items-center gap-1">
-                  <Globe className="w-3 h-3" /> Ao vivo
+                  <Globe className="w-3 h-3" /> Ao vivo •{' '}
+                  {(
+                    engagementMap[localActiveStation.stationuuid]?.listeners ??
+                    pickFreshListeners(localActiveStation)
+                  ).toLocaleString('pt-BR')}{' '}
+                  ouvintes
                 </p>
                 <h4 className="text-sm font-bold truncate">{localActiveStation.name.trim()}</h4>
               </div>
