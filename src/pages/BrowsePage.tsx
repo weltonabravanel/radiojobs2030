@@ -13,6 +13,9 @@ import {
   SkipForward,
   Megaphone,
   Globe,
+  Users,
+  ThumbsUp,
+  ThumbsDown,
 } from 'lucide-react';
 import { useRadio } from '../contexts/RadioContext';
 import { RadioStation } from '../types/station';
@@ -22,6 +25,8 @@ interface ExtendedRadioStation extends RadioStation {
   city?: string;
   state?: string;
   country?: string;
+  votes?: number;
+  clickcount?: number;
 }
 
 interface PreRollAd {
@@ -37,6 +42,13 @@ interface PreRollAd {
 interface CountryOption {
   code: string;
   name: string;
+}
+
+interface StationEngagement {
+  listeners: number;
+  likes: number;
+  dislikes: number;
+  userVote: 'like' | 'dislike' | null;
 }
 
 const COUNTRIES: CountryOption[] = [
@@ -300,7 +312,6 @@ const PRE_ROLL_ADS: PreRollAd[] = [
   },
 ];
 
-// Mesmos mirrors da HomePage com fallback automático
 const RADIO_BROWSER_MIRRORS = [
   'https://de2.api.radio-browser.info/json',
   'https://de1.api.radio-browser.info/json',
@@ -308,6 +319,45 @@ const RADIO_BROWSER_MIRRORS = [
 ];
 
 const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
+const STORAGE_VOTES_KEY = 'radiojobs_browse_votes_v1';
+
+const clampListeners = (value: number) => Math.max(10, Math.min(2875, Math.round(value)));
+
+const hashString = (input: string): number => {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash >>> 0);
+};
+
+const buildBaseListeners = (station: ExtendedRadioStation): number => {
+  const seed = hashString(station.stationuuid || station.name || 'radio');
+  const popularityScore = Number(station.clickcount || 0) + Number(station.votes || 0) * 18;
+  const normalizedPopularity = Math.min(1, Math.log10(popularityScore + 10) / 5.4);
+  const spread = (seed % 900) / 900;
+  const base = 140 + normalizedPopularity * 1950 + spread * 540;
+  return clampListeners(base);
+};
+
+const buildBaseLikes = (station: ExtendedRadioStation, listeners: number): number => {
+  const seed = hashString(`${station.stationuuid || station.name}-likes`);
+  const votesBoost = Math.max(0, Number(station.votes || 0)) * 3;
+  return 420 + (seed % 3400) + Math.round(listeners * 1.45) + Math.min(4500, votesBoost);
+};
+
+const buildBaseDislikes = (station: ExtendedRadioStation, likes: number): number => {
+  const seed = hashString(`${station.stationuuid || station.name}-dislikes`);
+  return Math.max(12, Math.round(likes * (0.025 + (seed % 45) / 1000)));
+};
+
+const formatCompactNumber = (num: number): string => {
+  if (num >= 1000) {
+    return `${(num / 1000).toFixed(1).replace('.', ',')} mil`;
+  }
+  return String(num);
+};
 
 const normalizeHomepageUrl = (url?: string): string | null => {
   if (!url || typeof url !== 'string') return null;
@@ -340,7 +390,6 @@ const formatStationLocation = (station?: ExtendedRadioStation | null): string =>
   return 'Brasil';
 };
 
-// Mesma função de consulta direta com fallback usada na HomePage
 const queryRadioBrowserWithFallback = async <T,>(pathWithQuery: string): Promise<T | null> => {
   for (const baseUrl of RADIO_BROWSER_MIRRORS) {
     try {
@@ -364,7 +413,6 @@ const BrowsePage: React.FC = () => {
   const radioContext = useRadio() as any;
   const { playStation, currentStation, isPlaying: contextIsPlaying, togglePlay } = radioContext || {};
 
-  // Filtros de busca idênticos à API da HomePage
   const [searchName, setSearchName] = useState('');
   const [searchTag, setSearchTag] = useState('');
   const [searchState, setSearchState] = useState('');
@@ -372,10 +420,10 @@ const BrowsePage: React.FC = () => {
   const [orderBy, setOrderBy] = useState<'clicktrend' | 'votes' | 'clickcount'>('clicktrend');
 
   const [stations, setStations] = useState<ExtendedRadioStation[]>([]);
+  const [engagementMap, setEngagementMap] = useState<Record<string, StationEngagement>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Player local + Comercial pré-roll (30s, pular após 5s)
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const adAudioRef = useRef<HTMLAudioElement | null>(null);
   const adTimerRef = useRef<number | null>(null);
@@ -410,7 +458,78 @@ const BrowsePage: React.FC = () => {
     };
   }, []);
 
-  // Busca na API do Radio Browser usando os mesmos parâmetros e fallback da HomePage
+  // Oscilação periódica de audiência entre 10 e 2875 ouvintes
+  useEffect(() => {
+    if (stations.length === 0) return;
+
+    const intervalId = window.setInterval(() => {
+      setEngagementMap((prev) => {
+        const next: Record<string, StationEngagement> = { ...prev };
+        for (const st of stations) {
+          const id = st.stationuuid;
+          const current = next[id];
+          if (!current) continue;
+
+          const isCurrentLive =
+            activeStation?.stationuuid === id && isAudioPlaying && !isPlayingAd;
+          const delta = Math.floor(Math.random() * 65) - 30 + (isCurrentLive ? 14 : 0);
+          next[id] = {
+            ...current,
+            listeners: clampListeners(current.listeners + delta),
+          };
+        }
+        return next;
+      });
+    }, 3500);
+
+    return () => window.clearInterval(intervalId);
+  }, [stations, activeStation?.stationuuid, isAudioPlaying, isPlayingAd]);
+
+  const handleVote = (
+    e: React.MouseEvent,
+    stationuuid: string,
+    voteType: 'like' | 'dislike'
+  ) => {
+    e.stopPropagation();
+
+    setEngagementMap((prev) => {
+      const current = prev[stationuuid];
+      if (!current) return prev;
+
+      let likes = current.likes;
+      let dislikes = current.dislikes;
+      let userVote: 'like' | 'dislike' | null = voteType;
+
+      if (current.userVote === voteType) {
+        userVote = null;
+        if (voteType === 'like') likes = Math.max(0, likes - 1);
+        else dislikes = Math.max(0, dislikes - 1);
+      } else {
+        if (current.userVote === 'like') likes = Math.max(0, likes - 1);
+        if (current.userVote === 'dislike') dislikes = Math.max(0, dislikes - 1);
+        if (voteType === 'like') likes += 1;
+        else dislikes += 1;
+      }
+
+      const updated: Record<string, StationEngagement> = {
+        ...prev,
+        [stationuuid]: { ...current, likes, dislikes, userVote },
+      };
+
+      try {
+        const savedRaw = localStorage.getItem(STORAGE_VOTES_KEY);
+        const savedVotes = savedRaw ? JSON.parse(savedRaw) : {};
+        if (userVote) savedVotes[stationuuid] = userVote;
+        else delete savedVotes[stationuuid];
+        localStorage.setItem(STORAGE_VOTES_KEY, JSON.stringify(savedVotes));
+      } catch {
+        // ignore storage errors
+      }
+
+      return updated;
+    });
+  };
+
   const handleSearch = useCallback(async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setIsLoading(true);
@@ -448,7 +567,32 @@ const BrowsePage: React.FC = () => {
           city: st.city?.trim() || '',
           state: st.state?.trim() || '',
         }));
+
+      let savedVotes: Record<string, 'like' | 'dislike'> = {};
+      try {
+        const raw = localStorage.getItem(STORAGE_VOTES_KEY);
+        if (raw) savedVotes = JSON.parse(raw);
+      } catch {
+        savedVotes = {};
+      }
+
+      const nextEngagement: Record<string, StationEngagement> = {};
+      for (const st of valid) {
+        const listeners = buildBaseListeners(st);
+        const baseLikes = buildBaseLikes(st, listeners);
+        const baseDislikes = buildBaseDislikes(st, baseLikes);
+        const savedVote = savedVotes[st.stationuuid] || null;
+
+        nextEngagement[st.stationuuid] = {
+          listeners,
+          likes: baseLikes + (savedVote === 'like' ? 1 : 0),
+          dislikes: baseDislikes + (savedVote === 'dislike' ? 1 : 0),
+          userVote: savedVote,
+        };
+      }
+
       setStations(valid);
+      setEngagementMap(nextEngagement);
     } else {
       setError('Não foi possível conectar aos servidores da API de rádios. Tente novamente.');
       setStations([]);
@@ -506,7 +650,9 @@ const BrowsePage: React.FC = () => {
         try {
           await playStation(station);
           setTimeout(() => {
-            const hasGlobalAudio = document.querySelector('audio:not(#browse-fallback-audio):not(#browse-ad-audio)');
+            const hasGlobalAudio = document.querySelector(
+              'audio:not(#browse-fallback-audio):not(#browse-ad-audio)'
+            );
             if (!hasGlobalAudio) playWithLocalPlayer(station);
           }, 150);
           return;
@@ -615,7 +761,7 @@ const BrowsePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Formulário de busca no padrão da API da HomePage */}
+      {/* Formulário de busca */}
       <form
         onSubmit={handleSearch}
         className="bg-white rounded-2xl p-4 md:p-6 shadow-md border border-gray-200/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3"
@@ -679,18 +825,16 @@ const BrowsePage: React.FC = () => {
         </div>
       </form>
 
-      {/* Mensagem de erro */}
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">
           {error}
         </div>
       )}
 
-      {/* Resultados em cards (mesmo padrão da HomePage) */}
       {isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 12 }).map((_, idx) => (
-            <div key={idx} className="bg-white rounded-2xl p-4 border border-gray-100 h-28 animate-pulse" />
+            <div key={idx} className="bg-white rounded-2xl p-4 border border-gray-100 h-36 animate-pulse" />
           ))}
         </div>
       ) : stations.length === 0 ? (
@@ -707,93 +851,144 @@ const BrowsePage: React.FC = () => {
             const homepageUrl = normalizeHomepageUrl(station.homepage);
             const locationLabel = formatStationLocation(station);
 
+            const engagement = engagementMap[station.stationuuid] || {
+              listeners: buildBaseListeners(station),
+              likes: 1200,
+              dislikes: 34,
+              userVote: null,
+            };
+
             return (
               <div
                 key={station.stationuuid}
                 onClick={() => handlePlayStationClick(station)}
-                className={`group rounded-2xl p-3.5 border transition-all duration-200 cursor-pointer flex items-center gap-3 ${
+                className={`group rounded-2xl p-3.5 border transition-all duration-200 cursor-pointer flex flex-col gap-3 ${
                   isSelected
                     ? 'bg-green-50 border-green-500 ring-2 ring-green-400/40 shadow-md'
                     : 'bg-white border-gray-100 shadow-sm hover:shadow-lg hover:border-green-400'
                 }`}
               >
-                <div className="relative w-16 h-16 rounded-xl overflow-hidden flex-shrink-0 border border-gray-100 bg-gray-50">
-                  <img
-                    src={station.favicon || FALLBACK_RADIO_LOGO}
-                    alt={station.name}
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
+                <div className="flex items-center gap-3">
+                  <div className="relative w-16 h-16 rounded-xl overflow-hidden flex-shrink-0 border border-gray-100 bg-gray-50">
+                    <img
+                      src={station.favicon || FALLBACK_RADIO_LOGO}
+                      alt={station.name}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                    <div
+                      className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                        isSelected
+                          ? 'bg-green-900/55 opacity-100'
+                          : 'bg-black/45 opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      {isStationBuffering ? (
+                        <Loader2 className="w-5 h-5 text-white animate-spin" />
+                      ) : isStationPlaying ? (
+                        <Pause className="w-5 h-5 text-white fill-white" />
+                      ) : (
+                        <Play className="w-5 h-5 text-white fill-white ml-0.5" />
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <span className="text-[11px] font-bold text-green-700 truncate flex items-center gap-1">
+                      <MapPin className="w-3 h-3 flex-shrink-0" />
+                      <span className="truncate">{locationLabel}</span>
+                    </span>
+                    <h3 className="text-sm font-bold text-gray-900 truncate">{station.name.trim()}</h3>
+                    <p className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5 capitalize">
+                      <Music className="w-3 h-3 text-yellow-500 flex-shrink-0" />
+                      {station.tags ? station.tags.split(',').slice(0, 2).join(' • ') : 'Ao vivo'}
+                    </p>
+                    {homepageUrl && (
+                      <a
+                        href={homepageUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline truncate max-w-full"
+                      >
+                        <ExternalLink className="w-3 h-3 flex-shrink-0" />
+                        <span className="truncate">{formatDisplayDomain(homepageUrl)}</span>
+                      </a>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePlayStationClick(station);
                     }}
-                    className="w-full h-full object-cover"
-                  />
-                  <div
-                    className={`absolute inset-0 flex items-center justify-center transition-opacity ${
-                      isSelected
-                        ? 'bg-green-900/55 opacity-100'
-                        : 'bg-black/45 opacity-0 group-hover:opacity-100'
+                    className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition ${
+                      isStationPlaying
+                        ? 'bg-green-600 text-white'
+                        : 'bg-green-100 text-green-700 group-hover:bg-green-600 group-hover:text-white'
                     }`}
                   >
                     {isStationBuffering ? (
-                      <Loader2 className="w-5 h-5 text-white animate-spin" />
+                      <Loader2 className="w-4 h-4 animate-spin" />
                     ) : isStationPlaying ? (
-                      <Pause className="w-5 h-5 text-white fill-white" />
+                      <Pause className="w-4 h-4 fill-current" />
                     ) : (
-                      <Play className="w-5 h-5 text-white fill-white ml-0.5" />
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
                     )}
+                  </button>
+                </div>
+
+                {/* Caixinha de audiência (10 a 2875) + Curtir / Descurtir */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100"
+                >
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-[11px] font-bold tabular-nums">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <Users className="w-3.5 h-3.5" />
+                    <span>{engagement.listeners.toLocaleString('pt-BR')} ouvintes</span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(e) => handleVote(e, station.stationuuid, 'like')}
+                      title="Curtir rádio"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition tabular-nums ${
+                        engagement.userVote === 'like'
+                          ? 'bg-green-600 border-green-600 text-white'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-green-50 hover:border-green-300'
+                      }`}
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" />
+                      <span>{formatCompactNumber(engagement.likes)}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => handleVote(e, station.stationuuid, 'dislike')}
+                      title="Descurtir rádio"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition tabular-nums ${
+                        engagement.userVote === 'dislike'
+                          ? 'bg-red-600 border-red-600 text-white'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-red-50 hover:border-red-300'
+                      }`}
+                    >
+                      <ThumbsDown className="w-3.5 h-3.5" />
+                      <span>{formatCompactNumber(engagement.dislikes)}</span>
+                    </button>
                   </div>
                 </div>
-
-                <div className="flex-1 min-w-0">
-                  <span className="text-[11px] font-bold text-green-700 truncate flex items-center gap-1">
-                    <MapPin className="w-3 h-3 flex-shrink-0" />
-                    <span className="truncate">{locationLabel}</span>
-                  </span>
-                  <h3 className="text-sm font-bold text-gray-900 truncate">{station.name.trim()}</h3>
-                  <p className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5 capitalize">
-                    <Music className="w-3 h-3 text-yellow-500 flex-shrink-0" />
-                    {station.tags ? station.tags.split(',').slice(0, 2).join(' • ') : 'Ao vivo'}
-                  </p>
-                  {homepageUrl && (
-                    <a
-                      href={homepageUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline truncate max-w-full"
-                    >
-                      <ExternalLink className="w-3 h-3 flex-shrink-0" />
-                      <span className="truncate">{formatDisplayDomain(homepageUrl)}</span>
-                    </a>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handlePlayStationClick(station);
-                  }}
-                  className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition ${
-                    isStationPlaying
-                      ? 'bg-green-600 text-white'
-                      : 'bg-green-100 text-green-700 group-hover:bg-green-600 group-hover:text-white'
-                  }`}
-                >
-                  {isStationBuffering ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isStationPlaying ? (
-                    <Pause className="w-4 h-4 fill-current" />
-                  ) : (
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  )}
-                </button>
               </div>
             );
           })}
         </div>
       )}
 
-      {/* BARRA DO COMERCIAL PRÉ-ROLL (30s, PULAR APÓS 5s) */}
+      {/* BARRA DO COMERCIAL PRÉ-ROLL */}
       {isPlayingAd && currentAd && (
         <div className="fixed bottom-0 inset-x-0 z-50 bg-gray-950/98 backdrop-blur-md text-white border-t-2 border-yellow-400 shadow-2xl">
           <div className="w-full h-1 bg-gray-800">
