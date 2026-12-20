@@ -16,6 +16,13 @@ import {
   Users,
   ThumbsUp,
   ThumbsDown,
+  Share2,
+  Check,
+  Copy,
+  Instagram,
+  Facebook,
+  Linkedin,
+  MessageCircle,
 } from 'lucide-react';
 import { useRadio } from '../contexts/RadioContext';
 import { RadioStation } from '../types/station';
@@ -52,6 +59,8 @@ interface StationEngagement {
   dislikes: number;
   userVote: 'like' | 'dislike' | null;
 }
+
+type ShareNetwork = 'whatsapp' | 'facebook' | 'linkedin' | 'x' | 'instagram';
 
 const COUNTRIES: CountryOption[] = [
   { code: 'BR', name: 'Brasil' },
@@ -336,7 +345,6 @@ const hashString = (input: string): number => {
   return Math.abs(hash >>> 0);
 };
 
-// Entropia por sessão/acesso (não depende de seed fixo da rádio, para nunca repetir no próximo acesso)
 const getFreshSessionEntropy = (): number => {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     const buf = new Uint32Array(1);
@@ -356,7 +364,6 @@ const pickFreshListeners = (
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const r1 = getFreshSessionEntropy();
     const r2 = getFreshSessionEntropy();
-    // Mistura peso da popularidade com variação ampla entre 10 e 2875
     const weighted =
       (10 + r1 * 2865) * 0.68 +
       (120 + normalizedPopularity * 1800 + r2 * 900) * 0.32;
@@ -436,6 +443,85 @@ const formatStationLocation = (station?: ExtendedRadioStation | null): string =>
   return 'Brasil';
 };
 
+const buildShareUrl = (station: ExtendedRadioStation): string => {
+  const baseOrigin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://radiojobs.com.br';
+  const url = new URL('/explorar', baseOrigin);
+  url.searchParams.set('radio', station.stationuuid);
+  url.searchParams.set('nome', station.name.trim());
+  return url.toString();
+};
+
+const buildShareMessage = (
+  station: ExtendedRadioStation,
+  listeners: number
+): { text: string; url: string; fullText: string } => {
+  const stationName = station.name.trim();
+  const location = formatStationLocation(station);
+  const url = buildShareUrl(station);
+  const text = `Estou ouvindo ${stationName} (${location}) ao vivo no Rádio Jobs — ${listeners.toLocaleString(
+    'pt-BR'
+  )} ouvintes agora!`;
+  return {
+    text,
+    url,
+    fullText: `${text} ${url}`,
+  };
+};
+
+const XLogoIcon: React.FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+  </svg>
+);
+
+const SOCIAL_SHARE_CONFIG: Array<{
+  id: ShareNetwork;
+  label: string;
+  title: string;
+  className: string;
+  icon: React.FC<{ className?: string }>;
+}> = [
+  {
+    id: 'whatsapp',
+    label: 'WhatsApp',
+    title: 'Compartilhar rádio e site no WhatsApp',
+    className: 'bg-[#25D366] hover:bg-[#1ebe5d] text-white border-[#25D366]',
+    icon: MessageCircle,
+  },
+  {
+    id: 'facebook',
+    label: 'Facebook',
+    title: 'Compartilhar rádio e site no Facebook',
+    className: 'bg-[#1877F2] hover:bg-[#1464cc] text-white border-[#1877F2]',
+    icon: Facebook,
+  },
+  {
+    id: 'linkedin',
+    label: 'LinkedIn',
+    title: 'Compartilhar rádio e site no LinkedIn',
+    className: 'bg-[#0A66C2] hover:bg-[#08529c] text-white border-[#0A66C2]',
+    icon: Linkedin,
+  },
+  {
+    id: 'x',
+    label: 'X',
+    title: 'Compartilhar rádio e site no X',
+    className: 'bg-gray-950 hover:bg-gray-800 text-white border-gray-950',
+    icon: XLogoIcon,
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram',
+    title: 'Copiar legenda + link e abrir Instagram',
+    className:
+      'bg-gradient-to-tr from-[#F58529] via-[#DD2A7B] to-[#8134AF] hover:opacity-95 text-white border-transparent',
+    icon: Instagram,
+  },
+];
+
 const queryRadioBrowserWithFallback = async <T,>(pathWithQuery: string): Promise<T | null> => {
   for (const baseUrl of RADIO_BROWSER_MIRRORS) {
     try {
@@ -470,9 +556,17 @@ const BrowsePage: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [shareToast, setShareToast] = useState<string | null>(null);
+  const [shareModalStation, setShareModalStation] = useState<{
+    station: ExtendedRadioStation;
+    listeners: number;
+  } | null>(null);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const adAudioRef = useRef<HTMLAudioElement | null>(null);
   const adTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [localActiveStation, setLocalActiveStation] = useState<ExtendedRadioStation | null>(null);
   const [localIsPlaying, setLocalIsPlaying] = useState(false);
@@ -489,6 +583,12 @@ const BrowsePage: React.FC = () => {
   const activeStation: ExtendedRadioStation | null = currentStation || localActiveStation;
   const isAudioPlaying: boolean = currentStation ? Boolean(contextIsPlaying) : localIsPlaying;
 
+  const showToast = useCallback((message: string) => {
+    setShareToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setShareToast(null), 3200);
+  }, []);
+
   useEffect(() => {
     document.title = 'Explorar Rádios - Rádio Jobs';
   }, []);
@@ -501,10 +601,116 @@ const BrowsePage: React.FC = () => {
   useEffect(() => {
     return () => {
       if (adTimerRef.current) window.clearInterval(adTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  // Persiste a última audiência exibida para garantir número diferente no próximo acesso
+  const copyToClipboard = async (value: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // fallback abaixo
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = value;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSocialShare = async (
+    e: React.MouseEvent,
+    network: ShareNetwork,
+    station: ExtendedRadioStation,
+    listeners: number
+  ) => {
+    e.stopPropagation();
+
+    const { text, url, fullText } = buildShareMessage(station, listeners);
+    const encodedUrl = encodeURIComponent(url);
+    const encodedText = encodeURIComponent(text);
+    const encodedFull = encodeURIComponent(fullText);
+
+    if (network === 'whatsapp') {
+      window.open(`https://api.whatsapp.com/send?text=${encodedFull}`, '_blank', 'noopener,noreferrer');
+      showToast(`Compartilhando ${station.name.trim()} no WhatsApp`);
+      return;
+    }
+
+    if (network === 'facebook') {
+      window.open(
+        `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}&quote=${encodedText}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      showToast(`Compartilhando ${station.name.trim()} no Facebook`);
+      return;
+    }
+
+    if (network === 'linkedin') {
+      window.open(
+        `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      showToast(`Compartilhando ${station.name.trim()} no LinkedIn`);
+      return;
+    }
+
+    if (network === 'x') {
+      window.open(
+        `https://twitter.com/intent/tweet?text=${encodedText}&url=${encodedUrl}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      showToast(`Compartilhando ${station.name.trim()} no X`);
+      return;
+    }
+
+    // Instagram não aceita share intent via query URL na web: copia legenda + link e abre o Instagram
+    const copied = await copyToClipboard(fullText);
+    window.open('https://www.instagram.com/', '_blank', 'noopener,noreferrer');
+    showToast(
+      copied
+        ? 'Texto e link copiados para colar no Instagram!'
+        : 'Abra o Instagram e cole o link da rádio'
+    );
+  };
+
+  const handleNativeOrModalShare = async (
+    e: React.MouseEvent,
+    station: ExtendedRadioStation,
+    listeners: number
+  ) => {
+    e.stopPropagation();
+    const { text, url } = buildShareMessage(station, listeners);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${station.name.trim()} — Rádio Jobs`,
+          text,
+          url,
+        });
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    setCopiedShareLink(false);
+    setShareModalStation({ station, listeners });
+  };
+
   useEffect(() => {
     const entries = Object.entries(engagementMap);
     if (entries.length === 0) return;
@@ -520,7 +726,6 @@ const BrowsePage: React.FC = () => {
     }
   }, [engagementMap]);
 
-  // Oscilação suave da audiência a cada 20 segundos (10 a 2875 ouvintes)
   useEffect(() => {
     if (stations.length === 0) return;
 
@@ -557,47 +762,49 @@ const BrowsePage: React.FC = () => {
     return () => window.clearInterval(intervalId);
   }, [stations, activeStation?.stationuuid, isAudioPlaying, isPlayingAd]);
 
-  // Ao abrir/trocar de rádio no player, sorteia uma audiência nova diferente da anterior
-  const rollPlayerAudienceOnAccess = useCallback((stationuuid: string, station?: ExtendedRadioStation) => {
-    setEngagementMap((prev) => {
-      const current = prev[stationuuid];
-      const previousListeners = current?.listeners;
-      const freshAnchor = station
-        ? pickFreshListeners(station, previousListeners)
-        : clampListeners(10 + getFreshSessionEntropy() * 2865);
-      const nextPhase = (current?.phase ?? 0) + 1.1;
-      const freshListeners = computeSmoothOscillation(
-        freshAnchor,
-        nextPhase,
-        true,
-        previousListeners
-      );
+  const rollPlayerAudienceOnAccess = useCallback(
+    (stationuuid: string, station?: ExtendedRadioStation) => {
+      setEngagementMap((prev) => {
+        const current = prev[stationuuid];
+        const previousListeners = current?.listeners;
+        const freshAnchor = station
+          ? pickFreshListeners(station, previousListeners)
+          : clampListeners(10 + getFreshSessionEntropy() * 2865);
+        const nextPhase = (current?.phase ?? 0) + 1.1;
+        const freshListeners = computeSmoothOscillation(
+          freshAnchor,
+          nextPhase,
+          true,
+          previousListeners
+        );
 
-      if (current) {
+        if (current) {
+          return {
+            ...prev,
+            [stationuuid]: {
+              ...current,
+              anchorListeners: freshAnchor,
+              phase: nextPhase,
+              listeners: freshListeners,
+            },
+          };
+        }
+
         return {
           ...prev,
           [stationuuid]: {
-            ...current,
+            listeners: freshListeners,
             anchorListeners: freshAnchor,
             phase: nextPhase,
-            listeners: freshListeners,
+            likes: 1200,
+            dislikes: 34,
+            userVote: null,
           },
         };
-      }
-
-      return {
-        ...prev,
-        [stationuuid]: {
-          listeners: freshListeners,
-          anchorListeners: freshAnchor,
-          phase: nextPhase,
-          likes: 1200,
-          dislikes: 34,
-          userVote: null,
-        },
-      };
-    });
-  }, []);
+      });
+    },
+    []
+  );
 
   const handleVote = (
     e: React.MouseEvent,
@@ -882,6 +1089,14 @@ const BrowsePage: React.FC = () => {
       />
       <audio id="browse-ad-audio" ref={adAudioRef} preload="none" />
 
+      {/* Toast de feedback de compartilhamento */}
+      {shareToast && (
+        <div className="fixed top-5 right-5 z-[60] bg-gray-950 text-white px-4 py-2.5 rounded-xl shadow-xl border border-green-500/50 text-xs sm:text-sm font-semibold flex items-center gap-2">
+          <Check className="w-4 h-4 text-green-400 flex-shrink-0" />
+          <span>{shareToast}</span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="glass-card p-6 md:p-8 text-center">
         <div className="max-w-3xl mx-auto">
@@ -970,7 +1185,7 @@ const BrowsePage: React.FC = () => {
       {isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {Array.from({ length: 12 }).map((_, idx) => (
-            <div key={idx} className="bg-white rounded-2xl p-4 border border-gray-100 h-36 animate-pulse" />
+            <div key={idx} className="bg-white rounded-2xl p-4 border border-gray-100 h-44 animate-pulse" />
           ))}
         </div>
       ) : stations.length === 0 ? (
@@ -1123,9 +1338,137 @@ const BrowsePage: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* Barra de compartilhamento realista da rádio e do site */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex items-center justify-between gap-1.5 pt-2 border-t border-gray-100"
+                >
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {SOCIAL_SHARE_CONFIG.map((net) => {
+                      const IconComponent = net.icon;
+                      return (
+                        <button
+                          key={net.id}
+                          type="button"
+                          title={net.title}
+                          aria-label={net.title}
+                          onClick={(e) =>
+                            handleSocialShare(e, net.id, station, engagement.listeners)
+                          }
+                          className={`w-7 h-7 rounded-lg border flex items-center justify-center transition active:scale-95 ${net.className}`}
+                        >
+                          <IconComponent className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      handleNativeOrModalShare(e, station, engagement.listeners)
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-bold transition"
+                  >
+                    <Share2 className="w-3 h-3" />
+                    <span>Link</span>
+                  </button>
+                </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal de compartilhamento rápido (fallback desktop / copiar mensagem) */}
+      {shareModalStation && (
+        <div
+          onClick={() => setShareModalStation(null)}
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-gray-200 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-extrabold uppercase tracking-wider text-green-700">
+                  Compartilhar rádio e site
+                </span>
+                <h3 className="text-lg font-black text-gray-900">
+                  {shareModalStation.station.name.trim()}
+                </h3>
+                <p className="text-xs text-gray-500">
+                  {shareModalStation.listeners.toLocaleString('pt-BR')} ouvintes ao vivo
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalStation(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-5 gap-2">
+              {SOCIAL_SHARE_CONFIG.map((net) => {
+                const IconComponent = net.icon;
+                return (
+                  <button
+                    key={net.id}
+                    type="button"
+                    onClick={(e) =>
+                      handleSocialShare(
+                        e,
+                        net.id,
+                        shareModalStation.station,
+                        shareModalStation.listeners
+                      )
+                    }
+                    className={`flex flex-col items-center justify-center gap-1 py-2.5 rounded-xl border text-[10px] font-bold transition ${net.className}`}
+                  >
+                    <IconComponent className="w-4 h-4" />
+                    <span>{net.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs text-gray-700 break-all">
+              {
+                buildShareMessage(shareModalStation.station, shareModalStation.listeners)
+                  .fullText
+              }
+            </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const { fullText } = buildShareMessage(
+                  shareModalStation.station,
+                  shareModalStation.listeners
+                );
+                const ok = await copyToClipboard(fullText);
+                setCopiedShareLink(ok);
+                showToast(ok ? 'Mensagem e link copiados!' : 'Não foi possível copiar');
+              }}
+              className="w-full py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition"
+            >
+              {copiedShareLink ? (
+                <>
+                  <Check className="w-4 h-4" />
+                  <span>Copiado!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-4 h-4" />
+                  <span>Copiar texto e link</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1193,10 +1536,10 @@ const BrowsePage: React.FC = () => {
         </div>
       )}
 
-      {/* Mini player fixo de fallback */}
+      {/* Mini player fixo de fallback com compartilhamento social */}
       {!isPlayingAd && localActiveStation && (
         <div className="fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur-md text-white border-t border-gray-800 shadow-2xl">
-          <div className="max-w-[1515px] mx-auto px-4 py-3 flex items-center justify-between gap-4">
+          <div className="max-w-[1515px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
               <img
                 src={localActiveStation.favicon || FALLBACK_RADIO_LOGO}
@@ -1215,7 +1558,31 @@ const BrowsePage: React.FC = () => {
                 <h4 className="text-sm font-bold truncate">{localActiveStation.name.trim()}</h4>
               </div>
             </div>
-            <div className="flex items-center gap-3">
+
+            <div className="flex items-center gap-2 sm:gap-3">
+              <div className="hidden md:flex items-center gap-1">
+                {SOCIAL_SHARE_CONFIG.map((net) => {
+                  const IconComponent = net.icon;
+                  const liveListeners =
+                    engagementMap[localActiveStation.stationuuid]?.listeners ??
+                    pickFreshListeners(localActiveStation);
+                  return (
+                    <button
+                      key={net.id}
+                      type="button"
+                      title={net.title}
+                      aria-label={net.title}
+                      onClick={(e) =>
+                        handleSocialShare(e, net.id, localActiveStation, liveListeners)
+                      }
+                      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition ${net.className}`}
+                    >
+                      <IconComponent className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setLocalMuted(!localMuted)}
