@@ -333,6 +333,7 @@ const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const STORAGE_VOTES_KEY = 'radiojobs_browse_votes_v1';
 const STORAGE_LAST_AUDIENCE_KEY = 'radiojobs_last_audience_v1';
 const AUDIENCE_INTERVAL_MS = 20000;
+const SHARE_BASE_URL = 'https://radiojobs.com.br';
 
 const clampListeners = (value: number) => Math.max(10, Math.min(2875, Math.round(value)));
 
@@ -444,11 +445,7 @@ const formatStationLocation = (station?: ExtendedRadioStation | null): string =>
 };
 
 const buildShareUrl = (station: ExtendedRadioStation): string => {
-  const baseOrigin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://radiojobs.com.br';
-  const url = new URL('/explorar', baseOrigin);
+  const url = new URL(SHARE_BASE_URL);
   url.searchParams.set('radio', station.stationuuid);
   url.searchParams.set('nome', station.name.trim());
   return url.toString();
@@ -678,7 +675,6 @@ const BrowsePage: React.FC = () => {
       return;
     }
 
-    // Instagram não aceita share intent via query URL na web: copia legenda + link e abre o Instagram
     const copied = await copyToClipboard(fullText);
     window.open('https://www.instagram.com/', '_blank', 'noopener,noreferrer');
     showToast(
@@ -1089,7 +1085,6 @@ const BrowsePage: React.FC = () => {
       />
       <audio id="browse-ad-audio" ref={adAudioRef} preload="none" />
 
-      {/* Toast de feedback de compartilhamento */}
       {shareToast && (
         <div className="fixed top-5 right-5 z-[60] bg-gray-950 text-white px-4 py-2.5 rounded-xl shadow-xl border border-green-500/50 text-xs sm:text-sm font-semibold flex items-center gap-2">
           <Check className="w-4 h-4 text-green-400 flex-shrink-0" />
@@ -1097,7 +1092,6 @@ const BrowsePage: React.FC = () => {
         </div>
       )}
 
-      {/* Header */}
       <div className="glass-card p-6 md:p-8 text-center">
         <div className="max-w-3xl mx-auto">
           <div className="flex items-center justify-center mb-4">
@@ -1112,7 +1106,6 @@ const BrowsePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Formulário de busca */}
       <form
         onSubmit={handleSearch}
         className="bg-white rounded-2xl p-4 md:p-6 shadow-md border border-gray-200/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3"
@@ -1295,7 +1288,6 @@ const BrowsePage: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Caixinha de audiência (10 a 2875) + Curtir / Descurtir */}
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100"
@@ -1339,7 +1331,6 @@ const BrowsePage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Barra de compartilhamento realista da rádio e do site */}
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="flex items-center justify-between gap-1.5 pt-2 border-t border-gray-100"
@@ -1381,7 +1372,6 @@ const BrowsePage: React.FC = () => {
         </div>
       )}
 
-      {/* Modal de compartilhamento rápido (fallback desktop / copiar mensagem) */}
       {shareModalStation && (
         <div
           onClick={() => setShareModalStation(null)}
@@ -1472,7 +1462,6 @@ const BrowsePage: React.FC = () => {
         </div>
       )}
 
-      {/* BARRA DO COMERCIAL PRÉ-ROLL */}
       {isPlayingAd && currentAd && (
         <div className="fixed bottom-0 inset-x-0 z-50 bg-gray-950/98 backdrop-blur-md text-white border-t-2 border-yellow-400 shadow-2xl">
           <div className="w-full h-1 bg-gray-800">
@@ -1536,7 +1525,6 @@ const BrowsePage: React.FC = () => {
         </div>
       )}
 
-      {/* Mini player fixo de fallback com compartilhamento social */}
       {!isPlayingAd && localActiveStation && (
         <div className="fixed bottom-0 inset-x-0 z-50 bg-gray-900/95 backdrop-blur-md text-white border-t border-gray-800 shadow-2xl">
           <div className="max-w-[1515px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
