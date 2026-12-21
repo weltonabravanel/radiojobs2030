@@ -1,5 +1,3 @@
-
-
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Search,
@@ -447,7 +445,7 @@ const formatStationLocation = (station?: ExtendedRadioStation | null): string =>
 };
 
 const buildShareUrl = (station: ExtendedRadioStation): string => {
-  const url = new URL(SHARE_BASE_URL);
+  const url = new URL('/explorar', SHARE_BASE_URL);
   url.searchParams.set('radio', station.stationuuid);
   url.searchParams.set('nome', station.name.trim());
   return url.toString();
