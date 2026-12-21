@@ -121,10 +121,11 @@ const PRE_ROLL_ADS: PreRollAd[] = [
   },
 ];
 
-// Constantes oficiais da Rádio Jobs para compartilhamento
+// Constantes oficiais da Rádio Jobs para compartilhamento e doação
 const SITE_SHARE_URL = 'https://www.radiojobs.com.br';
 const RADIOJOBS_BRAND_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
+const DONATION_QR_IMAGE_URL = 'https://radiojobs.com.br/qr2.png';
 const SECTION_DISPLAY_COUNT = 12;
 
 // Duração da recomendação prévia antes do comercial
@@ -1000,6 +1001,9 @@ const HomePage: React.FC = () => {
   const [localVolume, setLocalVolume] = useState(0.85);
   const [localMuted, setLocalMuted] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
+
+  // Estado do pop-up de doação de R$ 10,00 exibido ao apertar Play
+  const [showDonationModal, setShowDonationModal] = useState(false);
 
   // Mapa de músicas e capas capturadas pela Deezer API por estação
   const [deezerTracksMap, setDeezerTracksMap] = useState<Record<string, DeezerNowPlaying>>({});
@@ -2103,14 +2107,20 @@ const HomePage: React.FC = () => {
   const handlePlayNowClick = async (station: ExtendedRadioStation, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
 
+    // Abre o pop-up de doação de R$ 10,00 com o QR Code sempre que apertar Play
     const isSameStation =
       currentStation?.stationuuid === station.stationuuid ||
       localActiveStation?.stationuuid === station.stationuuid;
 
     if (isSameStation && !isPlayingAd && !isPlayingRecommendation) {
+      if (!isAudioPlaying) {
+        setShowDonationModal(true);
+      }
       await startStationDirect(station);
       return;
     }
+
+    setShowDonationModal(true);
 
     // Inicia: Recomendação 30s (com voz "Nós indicamos a você") -> Comercial -> Rádio ao vivo
     startRecommendationForStation(station);
@@ -2648,6 +2658,68 @@ const HomePage: React.FC = () => {
 
   return (
     <div className="flex flex-col pb-28">
+      {/* ===================================================================== */}
+      {/* POP-UP DE DOAÇÃO R$ 10,00 (ABRE AO APERTAR PLAY NA RÁDIO)             */}
+      {/* ===================================================================== */}
+      {showDonationModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={() => setShowDonationModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="donation-modal-title"
+        >
+          <div
+            className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border-2 border-yellow-400 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setShowDonationModal(false)}
+              aria-label="Fechar aviso de doação"
+              className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-gray-100 hover:bg-red-100 text-gray-600 hover:text-red-600 flex items-center justify-center transition shadow-sm"
+            >
+              <X size={18} />
+            </button>
+
+            <div className="bg-gradient-to-r from-green-700 via-green-600 to-emerald-700 px-6 py-5 text-center text-white">
+              <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-yellow-400 text-gray-950 mb-2 shadow-md">
+                <Heart className="w-6 h-6 fill-current" />
+              </div>
+              <h3 id="donation-modal-title" className="text-xl font-extrabold leading-tight">
+                Ajude a manter a Rádio Jobs no ar!
+              </h3>
+              <p className="text-sm text-green-100 mt-1 font-medium">
+                Sua rádio está carregando normalmente em segundo plano
+              </p>
+            </div>
+
+            <div className="p-6 flex flex-col items-center text-center">
+              <p className="text-sm sm:text-base text-gray-700 leading-relaxed mb-4">
+                Faça uma doação de <strong className="text-green-700 text-lg">R$ 10,00</strong> para
+                continuarmos mantendo nossos servidores de rádio online no ar 24 horas por dia.
+              </p>
+
+              <div className="p-3 bg-gray-50 rounded-2xl border-2 border-dashed border-green-500 shadow-inner mb-5">
+                <img
+                  src={DONATION_QR_IMAGE_URL}
+                  alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
+                  className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl mx-auto"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowDonationModal(false)}
+                className="w-full py-3 px-5 rounded-full bg-green-600 hover:bg-green-700 text-white font-bold text-sm sm:text-base shadow-lg transition active:scale-95"
+              >
+                Fechar e continuar ouvindo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Notificação flutuante ao compartilhar */}
       {shareFeedback && (
         <div className="fixed top-4 right-4 z-50 max-w-md bg-gray-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-green-500/40 flex items-center gap-3 animate-fade-in">
