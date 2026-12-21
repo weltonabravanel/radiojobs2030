@@ -333,7 +333,7 @@ const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const STORAGE_VOTES_KEY = 'radiojobs_browse_votes_v1';
 const STORAGE_LAST_AUDIENCE_KEY = 'radiojobs_last_audience_v1';
 const AUDIENCE_INTERVAL_MS = 20000;
-const SHARE_BASE_URL = 'https://radiojobs.com.br';
+const SHARE_BASE_URL = 'https://radiojobs.com.br/';
 
 const clampListeners = (value: number) => Math.max(10, Math.min(2875, Math.round(value)));
 
@@ -445,7 +445,7 @@ const formatStationLocation = (station?: ExtendedRadioStation | null): string =>
 };
 
 const buildShareUrl = (station: ExtendedRadioStation): string => {
-  const url = new URL('/explorar', SHARE_BASE_URL);
+  const url = new URL(SHARE_BASE_URL);
   url.searchParams.set('radio', station.stationuuid);
   url.searchParams.set('nome', station.name.trim());
   return url.toString();
