@@ -26,6 +26,9 @@ import {
   Megaphone,
   Trophy,
   RefreshCw,
+  Share2,
+  Copy,
+  Download,
 } from 'lucide-react';
 import StationList from '../components/StationList';
 import { useRadio } from '../contexts/RadioContext';
@@ -75,7 +78,6 @@ interface DeezerChartTrack {
 
 // ============================================================================
 // CONFIGURAÇÃO DE COMERCIAIS PRÉ-ROLL (30s, PULAR APÓS 5s)
-// Substitua as URLs de áudio pelos seus arquivos .mp3 de comerciais/jingles
 // ============================================================================
 interface PreRollAd {
   id: string;
@@ -173,7 +175,6 @@ const RADIO_BROWSER_MIRRORS = [
   'https://fi1.api.radio-browser.info/json',
 ];
 
-// Função auxiliar para falar a recomendação em voz alta (pt-BR)
 const speakRecommendation = (text: string) => {
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -203,7 +204,7 @@ const stopSpeaking = () => {
 // ============================================================================
 // INTEGRAÇÃO DEEZER API (VIA JSONP + CACHE)
 // ============================================================================
-const DEEZER_CACHE_TTL_MS = 1000 * 60 * 5; // 5 minutos
+const DEEZER_CACHE_TTL_MS = 1000 * 60 * 5;
 const deezerMemoryCache = new Map<string, DeezerNowPlaying>();
 
 const DEEZER_FALLBACK_QUERIES = [
@@ -269,7 +270,6 @@ const queryDeezerJsonp = (query: string, limit = 10, index = 0): Promise<any[]> 
     document.body.appendChild(script);
   });
 
-// Busca o ranking oficial Top 20 da Deezer (Chart) via JSONP
 const fetchDeezerChartSampleJsonp = (): Promise<DeezerChartTrack[]> =>
   new Promise((resolve) => {
     const callbackName = `deezerChartCb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -328,7 +328,6 @@ const fetchDeezerChartSampleJsonp = (): Promise<DeezerChartTrack[]> =>
     document.body.appendChild(script);
   });
 
-// Monta um Top 20 variado de vários estilos, girando por janela de 30 min e por clique manual
 const fetchDiverseTop20FromDeezer = async (
   seed: number,
   excludeIds: Set<number>
@@ -553,7 +552,6 @@ const STORIES_DATA = [
   { name: 'Web Vintage Radio', logo: 'https://img.radios.com.br/radio/lg/radio61905_1558962314.jpg', url: 'https://www.sistemavintage.com/' },
 ];
 
-// Lista de Nomes para busca (Tags Sugestivas)
 const SUGGESTED_TAGS = [
   'Jovem Pan',
   'Antena 1',
@@ -572,7 +570,6 @@ const SUGGESTED_TAGS = [
   'Rádio Globo',
 ];
 
-// Dados para "Explore por gênero"
 const GENRES_DATA = [
   { id: 'sertanejo', name: 'Sertanejo', tag: 'sertanejo', count: '1.420+ rádios', accent: 'from-green-600 to-emerald-700' },
   { id: 'pop', name: 'Pop & Hits', tag: 'pop', count: '980+ rádios', accent: 'from-yellow-500 to-amber-600' },
@@ -588,7 +585,6 @@ const GENRES_DATA = [
   { id: 'ecletica', name: 'Eclética / Variedades', tag: 'hits', count: '1.890+ rádios', accent: 'from-green-600 to-green-800' },
 ];
 
-// Lista completa dos 27 Estados Brasileiros (UFs) para a seção "Rádios por estado"
 const BRAZIL_STATES = [
   { uf: 'AC', name: 'Acre', query: 'Acre' },
   { uf: 'AL', name: 'Alagoas', query: 'Alagoas' },
@@ -621,11 +617,64 @@ const BRAZIL_STATES = [
 
 type SocialPlatform = 'whatsapp' | 'facebook' | 'x' | 'linkedin' | 'instagram';
 
+interface SharePopupPayload {
+  platform: SocialPlatform;
+  stationName: string;
+  stationLogoUrl: string;
+  radioLogoUrl: string;
+  artistTrackText?: string;
+  locationLabel: string;
+  listenersCountFormatted: string;
+  shareUrl: string;
+  shareText: string;
+  fullMessage: string;
+  filename: string;
+  cardBlob: Blob | null;
+  cardPreviewUrl: string | null;
+  copied: boolean;
+}
+
 interface StationReactionData {
   likes: number;
   dislikes: number;
   userReaction: 'like' | 'dislike' | null;
 }
+
+const SOCIAL_PLATFORM_META: Record<
+  SocialPlatform,
+  { label: string; buttonClass: string; badgeText: string; hint: string }
+> = {
+  whatsapp: {
+    label: 'WhatsApp',
+    buttonClass: 'bg-[#25D366] hover:bg-[#1fb857] text-white',
+    badgeText: 'Compartilhamento real no WhatsApp',
+    hint: 'O texto com o link www.radiojobs.com.br foi copiado e a imagem do card foi gerada. Ao abrir o WhatsApp, anexe o card se desejar.',
+  },
+  facebook: {
+    label: 'Facebook',
+    buttonClass: 'bg-[#1877F2] hover:bg-[#1464cc] text-white',
+    badgeText: 'Compartilhamento real no Facebook',
+    hint: 'O Facebook lê as tags Open Graph (foto da rádio/artista + www.radiojobs.com.br). Você também pode anexar o card baixado.',
+  },
+  x: {
+    label: 'X (Twitter)',
+    buttonClass: 'bg-black hover:bg-gray-800 text-white',
+    badgeText: 'Compartilhamento real no X',
+    hint: 'O post abre preenchido com o link www.radiojobs.com.br e o pedido de apoio de R$ 10,00. Anexe o card PNG para destacar a foto.',
+  },
+  linkedin: {
+    label: 'LinkedIn',
+    buttonClass: 'bg-[#0A66C2] hover:bg-[#0854a0] text-white',
+    badgeText: 'Compartilhamento real no LinkedIn',
+    hint: 'O LinkedIn abre com www.radiojobs.com.br. Cole o texto copiado e anexe o card PNG com a rádio e o QR Code.',
+  },
+  instagram: {
+    label: 'Instagram',
+    buttonClass: 'bg-gradient-to-tr from-amber-500 via-pink-600 to-purple-600 hover:opacity-95 text-white',
+    badgeText: 'Compartilhamento real no Instagram',
+    hint: 'No celular, o compartilhamento nativo tenta enviar o card direto; no navegador, use o card baixado e cole o texto no Story ou Feed.',
+  },
+};
 
 const generateRandomLiveListeners = (): number => {
   return (
@@ -783,8 +832,8 @@ const updateSocialMetaTags = (
     : 'Rádio Jobs - Ouça rádios brasileiras ao vivo';
 
   const description = station
-    ? `Sintonize agora ${stationName} (${formatStationLocation(station)}) ao vivo gratuitamente em www.radiojobs.com.br`
-    : 'Ouça as melhores rádios do Brasil e do mundo ao vivo em www.radiojobs.com.br';
+    ? `Sintonize agora ${stationName} (${formatStationLocation(station)}) ao vivo gratuitamente! Ajude a manter a Rádio Jobs no ar com uma doação de R$ 10,00 em www.radiojobs.com.br`
+    : 'Ouça as melhores rádios do Brasil e do mundo ao vivo! Ajude a Rádio Jobs com R$ 10,00 em www.radiojobs.com.br';
 
   const setMeta = (attr: 'property' | 'name', key: string, content: string) => {
     let tag = document.querySelector(`meta[${attr}="${key}"]`);
@@ -820,16 +869,21 @@ const loadImageForCanvas = (src: string): Promise<HTMLImageElement | null> =>
     img.src = src;
   });
 
-const downloadInstagramShareCard = async (
+// ============================================================================
+// GERADOR DE CARD DE COMPARTILHAMENTO (CAPA + TEXTO + QR CODE R$ 10,00)
+// ============================================================================
+const generateShareCardBlob = async (
   stationName: string,
   stationLogoUrl: string,
+  radioLogoUrl: string,
+  listenersText: string,
   trackSubtitle?: string
-) => {
+): Promise<Blob | null> => {
   const canvas = document.createElement('canvas');
   canvas.width = 1080;
   canvas.height = 1080;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return null;
 
   const bgGradient = ctx.createLinearGradient(0, 0, 1080, 1080);
   bgGradient.addColorStop(0, '#064e3b');
@@ -840,76 +894,160 @@ const downloadInstagramShareCard = async (
 
   ctx.strokeStyle = '#facc15';
   ctx.lineWidth = 10;
-  ctx.strokeRect(36, 36, 1008, 1008);
+  ctx.strokeRect(32, 32, 1016, 1016);
 
-  const [brandImg, radioImg] = await Promise.all([
+  const [brandImg, radioImg, coverImg, qrImg] = await Promise.all([
     loadImageForCanvas(RADIOJOBS_BRAND_LOGO),
+    loadImageForCanvas(radioLogoUrl),
     loadImageForCanvas(stationLogoUrl),
+    loadImageForCanvas(DONATION_QR_IMAGE_URL),
   ]);
 
   if (brandImg) {
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(430, 85, 220, 110, 20);
+    ctx.roundRect(430, 56, 220, 92, 18);
     ctx.clip();
-    ctx.drawImage(brandImg, 430, 85, 220, 110);
+    ctx.drawImage(brandImg, 430, 56, 220, 92);
     ctx.restore();
   }
 
   ctx.fillStyle = '#16a34a';
   ctx.beginPath();
-  ctx.roundRect(410, 230, 260, 48, 24);
+  ctx.roundRect(330, 170, 420, 46, 23);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 24px sans-serif';
+  ctx.font = 'bold 22px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('● OUVINDO AO VIVO', 540, 262);
+  ctx.fillText(`● AO VIVO • ${listenersText} OUVINTES`, 540, 201);
 
+  // Capa da Rádio / Artista (esquerda)
   ctx.save();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.roundRect(350, 320, 380, 380, 48);
+  ctx.roundRect(100, 250, 400, 400, 36);
   ctx.fill();
   ctx.clip();
-  if (radioImg) {
-    ctx.drawImage(radioImg, 350, 320, 380, 380);
-  } else if (brandImg) {
-    ctx.drawImage(brandImg, 350, 320, 380, 380);
+  const mainImg = coverImg || radioImg || brandImg;
+  if (mainImg) {
+    ctx.drawImage(mainImg, 100, 250, 400, 400);
   }
   ctx.restore();
 
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 48px sans-serif';
-  ctx.textAlign = 'center';
-  const truncatedName =
-    stationName.length > 26 ? `${stationName.slice(0, 25)}...` : stationName;
-  ctx.fillText(truncatedName, 540, 760);
-
-  if (trackSubtitle) {
-    ctx.fillStyle = '#86efac';
-    ctx.font = 'bold 28px sans-serif';
-    const truncatedTrack =
-      trackSubtitle.length > 42 ? `${trackSubtitle.slice(0, 41)}...` : trackSubtitle;
-    ctx.fillText(truncatedTrack, 540, 808);
+  // Badge logotipo da rádio no canto inferior esquerdo da capa
+  if (radioImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(155, 595, 44, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#facc15';
+    ctx.stroke();
+    ctx.clip();
+    ctx.drawImage(radioImg, 111, 551, 88, 88);
+    ctx.restore();
   }
 
+  // QR Code PIX R$ 10,00 (direita)
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.roundRect(580, 250, 400, 400, 36);
+  ctx.fill();
+  if (qrImg) {
+    ctx.drawImage(qrImg, 600, 270, 360, 360);
+  } else {
+    ctx.fillStyle = '#064e3b';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('QR Code PIX', 780, 450);
+  }
+  ctx.restore();
+
   ctx.fillStyle = '#facc15';
-  ctx.font = 'bold 34px sans-serif';
-  ctx.fillText('Ouça grátis agora em:', 540, 868);
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ESCANEIE E DOE R$ 10,00', 780, 690);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 42px sans-serif';
-  ctx.fillText('www.radiojobs.com.br', 540, 922);
+  ctx.textAlign = 'center';
+  const truncatedName =
+    stationName.length > 28 ? `${stationName.slice(0, 27)}...` : stationName;
+  ctx.fillText(truncatedName, 540, 756);
 
-  try {
-    const dataUrl = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.download = `radiojobs-${stationName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
-    link.href = dataUrl;
-    link.click();
-  } catch (err) {
-    console.warn('Não foi possível exportar a imagem por restrição CORS:', err);
+  if (trackSubtitle) {
+    ctx.fillStyle = '#86efac';
+    ctx.font = 'bold 26px sans-serif';
+    const truncatedTrack =
+      trackSubtitle.length > 44 ? `${trackSubtitle.slice(0, 43)}...` : trackSubtitle;
+    ctx.fillText(`♪ ${truncatedTrack}`, 540, 804);
   }
+
+  ctx.fillStyle = 'rgba(22, 163, 74, 0.25)';
+  ctx.strokeStyle = '#4ade80';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(90, 836, 900, 112, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#facc15';
+  ctx.font = 'bold 29px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('AJUDE A MANTER A RÁDIO JOBS NO AR!', 540, 882);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 25px sans-serif';
+  ctx.fillText('Doação de R$ 10,00 para ajuda e manutenção', 540, 922);
+
+  ctx.fillStyle = '#facc15';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.fillText('www.radiojobs.com.br', 540, 1002);
+
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png', 0.95);
+    } catch (err) {
+      console.warn('Erro ao gerar blob do card (CORS):', err);
+      resolve(null);
+    }
+  });
+};
+
+const triggerBlobDownload = (blob: Blob, filename: string) => {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.download = filename;
+  link.href = url;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+};
+
+const buildPlatformShareIntentUrl = (
+  platform: SocialPlatform,
+  shareUrl: string,
+  shareText: string,
+  fullMessage: string
+): string | null => {
+  const encodedUrl = encodeURIComponent(shareUrl);
+  const encodedFullMessage = encodeURIComponent(fullMessage);
+  const encodedShortText = encodeURIComponent(shareText);
+
+  if (platform === 'whatsapp') {
+    return `https://api.whatsapp.com/send?text=${encodedFullMessage}`;
+  }
+  if (platform === 'facebook') {
+    return `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}&quote=${encodedShortText}`;
+  }
+  if (platform === 'x') {
+    return `https://twitter.com/intent/tweet?text=${encodedShortText}&url=${encodedUrl}`;
+  }
+  if (platform === 'linkedin') {
+    return `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`;
+  }
+  return 'https://www.instagram.com/';
 };
 
 const pickDifferentStations = (
@@ -986,7 +1124,6 @@ const HomePage: React.FC = () => {
     togglePlay,
   } = radioContext || {};
 
-  // States do player integrado / fallback direto
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const adAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -1002,44 +1139,48 @@ const HomePage: React.FC = () => {
   const [localMuted, setLocalMuted] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
 
-  // Estado do pop-up de doação de R$ 10,00 exibido ao apertar Play
+  // Pop-up de doação ao apertar Play
   const [showDonationModal, setShowDonationModal] = useState(false);
 
-  // Mapa de músicas e capas capturadas pela Deezer API por estação
+  // Pop-up de compartilhamento social (abre após apertar em WhatsApp, X, Instagram, Facebook ou LinkedIn)
+  const [sharePopup, setSharePopup] = useState<SharePopupPayload | null>(null);
+  const [preparingShare, setPreparingShare] = useState(false);
+
   const [deezerTracksMap, setDeezerTracksMap] = useState<Record<string, DeezerNowPlaying>>({});
   const [loadingDeezerTrack, setLoadingDeezerTrack] = useState(false);
 
-  // Estados do Ranking TOP 20 MÚSICAS RÁDIO JOBS
   const [deezerTop20, setDeezerTop20] = useState<DeezerChartTrack[]>([]);
   const [loadingTop20, setLoadingTop20] = useState(true);
   const [isRefreshingTop20, setIsRefreshingTop20] = useState(false);
   const [top20UpdatedAt, setTop20UpdatedAt] = useState<string>('');
   const [playingPreviewId, setPlayingPreviewId] = useState<number | null>(null);
 
-  // ============================================================================
-  // ESTADOS DA RECOMENDAÇÃO DE 30s ANTES DO COMERCIAL
-  // ============================================================================
   const [isPlayingRecommendation, setIsPlayingRecommendation] = useState(false);
   const [recommendedTrack, setRecommendedTrack] = useState<DeezerChartTrack | null>(null);
   const [recElapsed, setRecElapsed] = useState(0);
   const [recRemaining, setRecRemaining] = useState(RECOMMENDATION_DURATION_SECONDS);
 
-  // ============================================================================
-  // ESTADOS DO COMERCIAL PRÉ-ROLL (PULAR APÓS 5s)
-  // ============================================================================
   const [isPlayingAd, setIsPlayingAd] = useState(false);
   const [currentAd, setCurrentAd] = useState<PreRollAd | null>(null);
   const [pendingStation, setPendingStation] = useState<ExtendedRadioStation | null>(null);
   const [adElapsed, setAdElapsed] = useState(0);
   const [adRemaining, setAdRemaining] = useState(30);
 
-  // Mapa de ouvintes fictícios individuais por estação
   const [stationListenersMap, setStationListenersMap] = useState<Record<string, number>>({});
   const [defaultGlobalListeners, setDefaultGlobalListeners] = useState<number>(() =>
     generateRandomLiveListeners()
   );
 
-  // Carrega e atualiza o Top 20 Músicas Rádio Jobs com estilos variados
+  // Limpa URL de preview do blob ao fechar ou trocar o pop-up
+  const closeSharePopup = useCallback(() => {
+    setSharePopup((prev) => {
+      if (prev?.cardPreviewUrl) {
+        URL.revokeObjectURL(prev.cardPreviewUrl);
+      }
+      return null;
+    });
+  }, []);
+
   const loadDeezerTop20 = useCallback(async (isManual = false) => {
     if (isManual) {
       setIsRefreshingTop20(true);
@@ -1127,7 +1268,6 @@ const HomePage: React.FC = () => {
     return () => window.clearInterval(chartInterval);
   }, [loadDeezerTop20]);
 
-  // Reproduz/pausa prévia de 30s de uma música do Top 20 Rádio Jobs
   const handleToggleDeezerPreview = useCallback(
     (track: DeezerChartTrack) => {
       if (!track.previewUrl || !previewAudioRef.current) return;
@@ -1367,7 +1507,6 @@ const HomePage: React.FC = () => {
     updateSocialMetaTags(activeStation, activeDeezerTrack);
   }, [activeStation, activeDeezerTrack]);
 
-  // Pools completos e listas exibidas
   const [brazilPool, setBrazilPool] = useState<ExtendedRadioStation[]>([]);
   const [brazilStations, setBrazilStations] = useState<ExtendedRadioStation[]>([]);
   const [isRefreshingBrazil, setIsRefreshingBrazil] = useState(false);
@@ -1583,9 +1722,6 @@ const HomePage: React.FC = () => {
     [localMuted, localVolume, finishAdAndPlayStation, syncDeezerForStation]
   );
 
-  // ============================================================================
-  // RECOMENDAÇÃO DE 30s + ANÚNCIO DE VOZ ANTES DO COMERCIAL
-  // ============================================================================
   const finishRecommendationAndStartAd = useCallback(
     (stationToPlay?: ExtendedRadioStation | null) => {
       if (recTimerRef.current) {
@@ -1613,7 +1749,6 @@ const HomePage: React.FC = () => {
 
   const startRecommendationForStation = useCallback(
     async (station: ExtendedRadioStation) => {
-      // Limpa timers e áudios anteriores
       if (recTimerRef.current) {
         window.clearInterval(recTimerRef.current);
         recTimerRef.current = null;
@@ -1634,7 +1769,6 @@ const HomePage: React.FC = () => {
       setPlayingPreviewId(null);
       setAudioError(null);
 
-      // Seleciona uma música com prévia de 30s do Top 20 ou busca via Deezer para a rádio
       const tracksWithPreview = deezerTop20.filter((t) => Boolean(t.previewUrl));
       let chosenTrack: DeezerChartTrack | null = null;
 
@@ -1656,7 +1790,6 @@ const HomePage: React.FC = () => {
         }
       }
 
-      // Caso nenhuma prévia esteja disponível, avança diretamente para o comercial
       if (!chosenTrack || !chosenTrack.previewUrl) {
         startPreRollAdForStation(station);
         return;
@@ -1668,12 +1801,10 @@ const HomePage: React.FC = () => {
       setRecRemaining(RECOMMENDATION_DURATION_SECONDS);
       setIsPlayingRecommendation(true);
 
-      // Fala "Nós indicamos a você..." antes/durante o início da prévia
       speakRecommendation(
         `Nós indicamos a você: ${chosenTrack.title}, de ${chosenTrack.artist}.`
       );
 
-      // Inicia a prévia de 30 segundos
       setTimeout(() => {
         if (previewAudioRef.current && chosenTrack?.previewUrl) {
           previewAudioRef.current.src = chosenTrack.previewUrl;
@@ -1712,6 +1843,9 @@ const HomePage: React.FC = () => {
     ]
   );
 
+  // ============================================================================
+  // ABRE O POP-UP APÓS APERTAR EM CADA LOGO DE REDE SOCIAL
+  // ============================================================================
   const handleShareStation = useCallback(
     async (
       platform: SocialPlatform,
@@ -1727,88 +1861,122 @@ const HomePage: React.FC = () => {
       const stationTrack = stationKey ? deezerTracksMap[stationKey] : null;
 
       const stationName = stationToShare?.name?.trim() || 'Rádio Jobs';
-      const stationLogo =
-        stationTrack?.coverUrl ||
-        (stationToShare?.favicon && stationToShare.favicon.startsWith('http')
+      const radioLogoUrl =
+        stationToShare?.favicon && stationToShare.favicon.startsWith('http')
           ? stationToShare.favicon
-          : RADIOJOBS_BRAND_LOGO);
+          : RADIOJOBS_BRAND_LOGO;
+
+      const stationLogoUrl = stationTrack?.coverUrl || radioLogoUrl;
+      const locationLabel = formatStationLocation(stationToShare);
+      const listenersCountFormatted = getStationListenersCount(
+        stationToShare?.stationuuid
+      ).toLocaleString('pt-BR');
 
       updateSocialMetaTags(stationToShare, stationTrack);
 
-      const shareUrl = stationToShare
-        ? `${SITE_SHARE_URL}/?radio=${encodeURIComponent(stationName)}&logo=${encodeURIComponent(
-            stationLogo
-          )}&brandLogo=${encodeURIComponent(RADIOJOBS_BRAND_LOGO)}`
-        : `${SITE_SHARE_URL}/?brandLogo=${encodeURIComponent(RADIOJOBS_BRAND_LOGO)}`;
+      const shareUrl = `${SITE_SHARE_URL}/?radio=${encodeURIComponent(
+        stationName
+      )}&logo=${encodeURIComponent(stationLogoUrl)}&brandLogo=${encodeURIComponent(
+        RADIOJOBS_BRAND_LOGO
+      )}&qr=${encodeURIComponent(DONATION_QR_IMAGE_URL)}`;
 
-      const locationLabel = stationToShare ? ` (${formatStationLocation(stationToShare)})` : '';
-      const trackText = stationTrack
-        ? ` — Tocando "${stationTrack.title}" de ${stationTrack.artist}`
-        : '';
-      const shareText = stationToShare
-        ? `📻 Estou ouvindo ${stationName}${locationLabel}${trackText} ao vivo na Rádio Jobs! Acesse e ouça grátis:`
-        : `📻 Ouça as melhores rádios do Brasil ao vivo na Rádio Jobs!`;
+      const artistTrackText = stationTrack
+        ? `${stationTrack.artist} - ${stationTrack.title}`
+        : undefined;
+      const trackText = artistTrackText ? ` — Tocando "${artistTrackText}"` : '';
 
-      const encodedUrl = encodeURIComponent(shareUrl);
-      const encodedFullMessage = encodeURIComponent(`${shareText} ${shareUrl}`);
-      const encodedShortText = encodeURIComponent(shareText);
+      const shareText = `📻 Estou ouvindo ${stationName} (${locationLabel})${trackText} ao vivo com ${listenersCountFormatted} ouvintes na Rádio Jobs!\n\n💚 Ajude a manter a Rádio Jobs no ar com uma doação de R$ 10,00 (QR Code: ${DONATION_QR_IMAGE_URL}):`;
+      const fullMessage = `${shareText} ${shareUrl}`;
+      const filename = `radiojobs-${stationName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
 
-      if (platform === 'whatsapp') {
-        window.open(`https://api.whatsapp.com/send?text=${encodedFullMessage}`, '_blank', 'noopener,noreferrer');
-        return;
-      }
+      setPreparingShare(true);
 
-      if (platform === 'facebook') {
-        window.open(
-          `https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}&quote=${encodedShortText}`,
-          '_blank',
-          'noopener,noreferrer,width=640,height=560'
-        );
-        return;
-      }
+      const cardBlob = await generateShareCardBlob(
+        stationName,
+        stationLogoUrl,
+        radioLogoUrl,
+        listenersCountFormatted,
+        artistTrackText
+      );
 
-      if (platform === 'x') {
-        window.open(
-          `https://twitter.com/intent/tweet?text=${encodedShortText}&url=${encodedUrl}`,
-          '_blank',
-          'noopener,noreferrer,width=640,height=480'
-        );
-        return;
-      }
-
-      if (platform === 'linkedin') {
-        window.open(
-          `https://www.linkedin.com/sharing/share-offsite/?url=${encodedUrl}`,
-          '_blank',
-          'noopener,noreferrer,width=640,height=560'
-        );
-        return;
-      }
-
-      if (platform === 'instagram') {
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
-          }
-        } catch (err) {
-          console.warn('Não foi possível copiar automaticamente:', err);
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(fullMessage);
+          copied = true;
         }
-
-        await downloadInstagramShareCard(
-          stationName,
-          stationLogo,
-          stationTrack ? `${stationTrack.artist} - ${stationTrack.title}` : undefined
-        );
-
-        setShareFeedback(
-          `Card da "${stationName}" baixado e link ${SITE_SHARE_URL} copiado! Cole no seu Instagram.`
-        );
-        setTimeout(() => setShareFeedback(null), 5500);
-
-        window.open('https://www.instagram.com/', '_blank', 'noopener,noreferrer');
+      } catch (err) {
+        console.warn('Não foi possível copiar automaticamente:', err);
       }
+
+      const cardPreviewUrl = cardBlob ? URL.createObjectURL(cardBlob) : null;
+
+      setSharePopup((prev) => {
+        if (prev?.cardPreviewUrl) URL.revokeObjectURL(prev.cardPreviewUrl);
+        return {
+          platform,
+          stationName,
+          stationLogoUrl,
+          radioLogoUrl,
+          artistTrackText,
+          locationLabel,
+          listenersCountFormatted,
+          shareUrl,
+          shareText,
+          fullMessage,
+          filename,
+          cardBlob,
+          cardPreviewUrl,
+          copied,
+        };
+      });
+
+      setPreparingShare(false);
     },
-    [activeStation, deezerTracksMap]
+    [activeStation, deezerTracksMap, getStationListenersCount]
+  );
+
+  const handleConfirmRealShare = useCallback(
+    async (payload: SharePopupPayload) => {
+      if (payload.cardBlob) {
+        const file = new File([payload.cardBlob], payload.filename, { type: 'image/png' });
+        const canShareFile =
+          typeof navigator !== 'undefined' &&
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [file] });
+
+        if (canShareFile && (payload.platform === 'instagram' || payload.platform === 'whatsapp')) {
+          try {
+            await navigator.share({
+              title: `Rádio Jobs - ${payload.stationName}`,
+              text: payload.fullMessage,
+              files: [file],
+            });
+            setShareFeedback(`Compartilhamento enviado via ${SOCIAL_PLATFORM_META[payload.platform].label}!`);
+            setTimeout(() => setShareFeedback(null), 5000);
+            return;
+          } catch {
+            // Continua para o link direto da rede social
+          }
+        }
+      }
+
+      const intentUrl = buildPlatformShareIntentUrl(
+        payload.platform,
+        payload.shareUrl,
+        payload.shareText,
+        payload.fullMessage
+      );
+      if (intentUrl) {
+        window.open(intentUrl, '_blank', 'noopener,noreferrer,width=660,height=580');
+      }
+
+      setShareFeedback(
+        `Abrindo ${SOCIAL_PLATFORM_META[payload.platform].label} para ${SITE_SHARE_URL}. Texto copiado e card pronto!`
+      );
+      setTimeout(() => setShareFeedback(null), 6000);
+    },
+    []
   );
 
   const renderLikeDislikeButtons = (station: ExtendedRadioStation, variant: 'square' | 'card' = 'card') => {
@@ -1893,7 +2061,7 @@ const HomePage: React.FC = () => {
       <div
         className="flex items-center gap-1"
         onClick={(e) => e.stopPropagation()}
-        title="Compartilhar esta rádio em www.radiojobs.com.br"
+        title="Compartilhar esta rádio com capa e QR Code de R$ 10,00"
       >
         <button
           type="button"
@@ -2107,7 +2275,6 @@ const HomePage: React.FC = () => {
   const handlePlayNowClick = async (station: ExtendedRadioStation, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
 
-    // Abre o pop-up de doação de R$ 10,00 com o QR Code sempre que apertar Play
     const isSameStation =
       currentStation?.stationuuid === station.stationuuid ||
       localActiveStation?.stationuuid === station.stationuuid;
@@ -2121,8 +2288,6 @@ const HomePage: React.FC = () => {
     }
 
     setShowDonationModal(true);
-
-    // Inicia: Recomendação 30s (com voz "Nós indicamos a você") -> Comercial -> Rádio ao vivo
     startRecommendationForStation(station);
   };
 
@@ -2659,6 +2824,203 @@ const HomePage: React.FC = () => {
   return (
     <div className="flex flex-col pb-28">
       {/* ===================================================================== */}
+      {/* POP-UP DE COMPARTILHAMENTO REAL (WHATSAPP, X, INSTAGRAM, FACE, LINKEDIN) */}
+      {/* ===================================================================== */}
+      {preparingShare && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl px-6 py-4 shadow-2xl flex items-center gap-3 border border-green-400">
+            <Loader2 className="w-5 h-5 animate-spin text-green-600" />
+            <span className="text-sm font-bold text-gray-900">
+              Gerando card com capa da rádio, ouvintes e QR Code R$ 10,00...
+            </span>
+          </div>
+        </div>
+      )}
+
+      {sharePopup && (
+        <div
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
+          onClick={closeSharePopup}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-popup-title"
+        >
+          <div
+            className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border-2 border-yellow-400 overflow-hidden my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={closeSharePopup}
+              aria-label="Fechar pop-up de compartilhamento"
+              className="absolute top-3 right-3 z-10 w-9 h-9 rounded-full bg-black/20 hover:bg-red-600 text-white flex items-center justify-center transition"
+            >
+              <X size={18} />
+            </button>
+
+            {/* Banner de Doação R$ 10,00 */}
+            <div className="bg-gradient-to-r from-green-800 via-green-700 to-emerald-700 px-5 py-4 text-white">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase bg-yellow-400 text-gray-950 mb-1.5">
+                <Share2 className="w-3 h-3" />
+                {SOCIAL_PLATFORM_META[sharePopup.platform].badgeText}
+              </div>
+              <h3 id="share-popup-title" className="text-lg sm:text-xl font-extrabold leading-tight">
+                Ajude a Rádio Jobs com R$ 10,00 — Manutenção &amp; Ar 24h!
+              </h3>
+              <p className="text-xs sm:text-sm text-green-100 mt-1">
+                Compartilhando para <strong className="text-yellow-300">{SITE_SHARE_URL}</strong> •{' '}
+                {sharePopup.listenersCountFormatted} ouvintes ligados agora
+              </p>
+            </div>
+
+            <div className="p-4 sm:p-6 space-y-4">
+              {/* Logotipo da Rádio + Artista no ar + Ouvintes + QR Code qr2.png */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center bg-gray-50 rounded-2xl p-4 border border-gray-200">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative w-20 h-20 rounded-2xl overflow-hidden border-2 border-green-600 bg-white flex-shrink-0 shadow-sm">
+                    <img
+                      src={sharePopup.stationLogoUrl}
+                      alt={sharePopup.stationName}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = sharePopup.radioLogoUrl;
+                      }}
+                      className="w-full h-full object-cover"
+                    />
+                    <img
+                      src={sharePopup.radioLogoUrl}
+                      alt={`Logo ${sharePopup.stationName}`}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = RADIOJOBS_BRAND_LOGO;
+                      }}
+                      className="w-7 h-7 rounded-full object-cover border-2 border-yellow-400 absolute bottom-1 right-1 bg-white"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-700 border border-red-200">
+                      <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse" />
+                      {sharePopup.listenersCountFormatted} ouvintes ao vivo
+                    </span>
+                    <h4 className="text-sm sm:text-base font-extrabold text-gray-900 truncate mt-1">
+                      {sharePopup.stationName}
+                    </h4>
+                    <p className="text-xs text-gray-600 truncate">{sharePopup.locationLabel}</p>
+                    {sharePopup.artistTrackText && (
+                      <p className="text-xs font-semibold text-green-700 truncate mt-0.5">
+                        ♪ {sharePopup.artistTrackText}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* QR Code Oficial qr2.png */}
+                <div className="flex items-center justify-center sm:justify-end gap-3">
+                  <div className="text-right">
+                    <p className="text-[11px] font-extrabold uppercase text-green-700">
+                      QR Code Doação
+                    </p>
+                    <p className="text-sm font-black text-gray-900">R$ 10,00</p>
+                    <p className="text-[10px] text-gray-500">radiojobs.com.br/qr2.png</p>
+                  </div>
+                  <div className="p-1.5 bg-white rounded-xl border-2 border-dashed border-green-600 shadow-xs">
+                    <img
+                      src={DONATION_QR_IMAGE_URL}
+                      alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
+                      className="w-24 h-24 object-contain"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Prévia do Card gerado para compartilhamento */}
+              {sharePopup.cardPreviewUrl && (
+                <div className="bg-gray-900 rounded-2xl p-3 border border-gray-800 flex flex-col sm:flex-row items-center gap-3">
+                  <img
+                    src={sharePopup.cardPreviewUrl}
+                    alt="Card gerado para compartilhamento"
+                    className="w-28 h-28 rounded-xl object-cover border border-yellow-400/60 flex-shrink-0"
+                  />
+                  <div className="text-xs text-gray-200 space-y-1.5 flex-1">
+                    <p className="font-bold text-yellow-300">
+                      Card pronto com capa + QR Code R$ 10,00
+                    </p>
+                    <p className="text-gray-300 leading-snug">
+                      {SOCIAL_PLATFORM_META[sharePopup.platform].hint}
+                    </p>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {sharePopup.cardBlob && (
+                        <button
+                          type="button"
+                          onClick={() => triggerBlobDownload(sharePopup.cardBlob!, sharePopup.filename)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-yellow-400 hover:bg-yellow-300 text-gray-950 font-bold text-xs transition"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Baixar Card PNG
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(sharePopup.fullMessage);
+                            setSharePopup((prev) => (prev ? { ...prev, copied: true } : null));
+                          } catch {
+                            // Ignora
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold text-xs transition"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        {sharePopup.copied ? 'Texto Copiado!' : 'Copiar Texto'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Trocar rede social dentro do mesmo pop-up */}
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                {(['whatsapp', 'facebook', 'x', 'linkedin', 'instagram'] as SocialPlatform[]).map(
+                  (plat) => (
+                    <button
+                      key={plat}
+                      type="button"
+                      onClick={() => handleShareStation(plat, activeStation)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition ${
+                        SOCIAL_PLATFORM_META[plat].buttonClass
+                      } ${sharePopup.platform === plat ? 'ring-2 ring-yellow-400 ring-offset-2' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      {SocialIcons[plat]}
+                      <span>{SOCIAL_PLATFORM_META[plat].label}</span>
+                    </button>
+                  )
+                )}
+              </div>
+
+              {/* Ações finais */}
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleConfirmRealShare(sharePopup)}
+                  className={`flex-1 py-3 px-4 rounded-xl font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg transition active:scale-95 ${
+                    SOCIAL_PLATFORM_META[sharePopup.platform].buttonClass
+                  }`}
+                >
+                  {SocialIcons[sharePopup.platform]}
+                  <span>Compartilhar agora no {SOCIAL_PLATFORM_META[sharePopup.platform].label}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeSharePopup}
+                  className="py-3 px-5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold text-sm transition"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
       {/* POP-UP DE DOAÇÃO R$ 10,00 (ABRE AO APERTAR PLAY NA RÁDIO)             */}
       {/* ===================================================================== */}
       {showDonationModal && (
@@ -2737,7 +3099,6 @@ const HomePage: React.FC = () => {
         </div>
       )}
 
-      {/* Elemento de áudio embutido para reprodução da rádio */}
       <audio
         id="home-fallback-audio"
         ref={audioRef}
@@ -2755,10 +3116,8 @@ const HomePage: React.FC = () => {
         }}
       />
 
-      {/* Elemento de áudio dedicado para comerciais pré-roll */}
       <audio id="home-ad-audio" ref={adAudioRef} preload="none" />
 
-      {/* Elemento de áudio dedicado para prévias de 30s (Top 20 e recomendação pré-comercial) */}
       <audio
         id="deezer-preview-audio"
         ref={previewAudioRef}
@@ -2979,7 +3338,7 @@ const HomePage: React.FC = () => {
         </div>
       </section>
 
-      {/* BARRA DE STATUS DA RÁDIO TOCANDO AGORA (COM MÚSICA E CAPA DEEZER) */}
+      {/* BARRA DE STATUS DA RÁDIO TOCANDO AGORA */}
       <section className="w-full max-w-[1515px] mx-auto px-4 mb-8">
         <div className="bg-white rounded-2xl p-4 border border-gray-200/80 shadow-sm flex flex-col lg:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0 w-full lg:w-auto">
@@ -3290,9 +3649,7 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* ===================================================================== */}
-      {/* TOP 20 MÚSICAS RÁDIO JOBS (MULTI-ESTILO A CADA 30 MIN + REFRESH)     */}
-      {/* ===================================================================== */}
+      {/* TOP 20 MÚSICAS RÁDIO JOBS */}
       <section className="w-full max-w-[1515px] mx-auto px-4 mb-12">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 md:mb-6">
           <div className="flex items-center gap-2.5">
@@ -3709,9 +4066,7 @@ const HomePage: React.FC = () => {
         </section>
       )}
 
-      {/* ===================================================================== */}
-      {/* BARRA DE RECOMENDAÇÃO DE 30s ("NÓS INDICAMOS A VOCÊ") ANTES DO ANÚNCIO */}
-      {/* ===================================================================== */}
+      {/* BARRA DE RECOMENDAÇÃO DE 30s */}
       {isPlayingRecommendation && recommendedTrack && (
         <div className="fixed bottom-0 inset-x-0 z-50 bg-gradient-to-r from-green-950 via-gray-950 to-green-950 backdrop-blur-md text-white border-t-2 border-green-400 shadow-2xl">
           <div className="w-full h-1 bg-gray-800">
