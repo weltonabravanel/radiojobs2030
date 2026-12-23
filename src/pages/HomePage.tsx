@@ -4183,6 +4183,23 @@ const HomePage: React.FC = () => {
                       <span>Próximo</span>
                     </button>
                   </div>
+
+                  {/* QR Code de doação abaixo de Assistir Clipe e Próximo */}
+                  <div className="mt-4 pt-4 border-t border-white/10 flex flex-col items-center text-center">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-yellow-300 mb-2">
+                      Apoie a Rádio Jobs com R$ 10,00
+                    </p>
+                    <div className="p-2 bg-white rounded-2xl border-2 border-dashed border-yellow-400 shadow-lg">
+                      <img
+                        src={DONATION_QR_IMAGE_URL}
+                        alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
+                        className="w-36 h-36 sm:w-40 sm:h-40 object-contain rounded-xl"
+                      />
+                    </div>
+                    <p className="text-[11px] text-green-200 mt-2">
+                      Escaneie o QR Code para manter a rádio no ar 24h
+                    </p>
+                  </div>
                 </div>
               ) : null}
 
