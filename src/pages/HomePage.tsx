@@ -140,8 +140,10 @@ const SECTION_DISPLAY_COUNT = 12;
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 
-const MIN_LIVE_LISTENERS = 10;
-const MAX_LIVE_LISTENERS = 2879;
+// Faixa de audiência ao vivo (mínimo 2.865 e máximo em torno de 4.587)
+const MIN_LIVE_LISTENERS = 2865;
+const MAX_LIVE_LISTENERS = 4587;
+const LISTENERS_UPDATE_INTERVAL_MS = 15 * 1000; // Atualiza a cada 15 segundos
 
 // Atualiza o Top 20 a cada 60 segundos
 const TOP20_REFRESH_INTERVAL_MS = 60 * 1000;
@@ -758,6 +760,22 @@ const generateRandomLiveListeners = (): number => {
     Math.floor(Math.random() * (MAX_LIVE_LISTENERS - MIN_LIVE_LISTENERS + 1)) +
     MIN_LIVE_LISTENERS
   );
+};
+
+// Simula variação realista de pessoas entrando e saindo a cada 15s (entre 2.865 e 4.587)
+const fluctuateListenersCount = (current: number): number => {
+  const direction = Math.random() < 0.5 ? -1 : 1;
+  // Oscilação entre 25 e 210 ouvintes por ciclo para parecer movimentação orgânica
+  const magnitude = Math.floor(Math.random() * 186) + 25;
+  let next = current + direction * magnitude;
+
+  if (next < MIN_LIVE_LISTENERS) {
+    next = MIN_LIVE_LISTENERS + Math.floor(Math.random() * 140) + 20;
+  } else if (next > MAX_LIVE_LISTENERS) {
+    next = MAX_LIVE_LISTENERS - Math.floor(Math.random() * 140) - 20;
+  }
+
+  return next;
 };
 
 const normalizeHomepageUrl = (url?: string): string | null => {
@@ -1595,32 +1613,23 @@ const HomePage: React.FC = () => {
     [stationListenersMap, defaultGlobalListeners]
   );
 
+  // Oscila a contagem de ouvintes/espectadores a cada 15 segundos (entre 2.865 e 4.587)
   useEffect(() => {
-    const interval = setInterval(() => {
-      setDefaultGlobalListeners((prev) => {
-        const delta = Math.floor(Math.random() * 19) - 9;
-        const next = prev + delta;
-        if (next < MIN_LIVE_LISTENERS) return MIN_LIVE_LISTENERS + Math.floor(Math.random() * 15);
-        if (next > MAX_LIVE_LISTENERS) return MAX_LIVE_LISTENERS - Math.floor(Math.random() * 15);
-        return next;
-      });
+    const interval = window.setInterval(() => {
+      setDefaultGlobalListeners((prev) => fluctuateListenersCount(prev));
 
       setStationListenersMap((prev) => {
         const keys = Object.keys(prev);
         if (keys.length === 0) return prev;
         const updated = { ...prev };
         for (const uuid of keys) {
-          const delta = Math.floor(Math.random() * 15) - 7;
-          let next = updated[uuid] + delta;
-          if (next < MIN_LIVE_LISTENERS) next = MIN_LIVE_LISTENERS + Math.floor(Math.random() * 15);
-          if (next > MAX_LIVE_LISTENERS) next = MAX_LIVE_LISTENERS - Math.floor(Math.random() * 15);
-          updated[uuid] = next;
+          updated[uuid] = fluctuateListenersCount(updated[uuid]);
         }
         return updated;
       });
-    }, 6000);
+    }, LISTENERS_UPDATE_INTERVAL_MS);
 
-    return () => clearInterval(interval);
+    return () => window.clearInterval(interval);
   }, []);
 
   const [resolvedCurrentDetails, setResolvedCurrentDetails] = useState<ExtendedRadioStation | null>(null);
@@ -3072,6 +3081,7 @@ const HomePage: React.FC = () => {
 
   const activeHomepageUrl = normalizeHomepageUrl(activeStation?.homepage);
   const activeListenersCount = getStationListenersCount(activeStation?.stationuuid).toLocaleString('pt-BR');
+  const globalLiveListenersFormatted = defaultGlobalListeners.toLocaleString('pt-BR');
   const canSkipRec = isPlayingRecommendation && recElapsed >= RECOMMENDATION_SKIP_AFTER_SECONDS;
   const secondsUntilSkipRec = Math.max(0, RECOMMENDATION_SKIP_AFTER_SECONDS - recElapsed);
   const canSkipAd = isPlayingAd && currentAd ? adElapsed >= currentAd.skipAfterSeconds : false;
@@ -4105,6 +4115,14 @@ const HomePage: React.FC = () => {
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-red-600 text-white">
                     <Shuffle className="w-3 h-3" />
                     Só Clipes em Vídeo • Top 20
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-600/20 text-red-200 border border-red-400/50">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
+                    </span>
+                    <Users className="w-3 h-3 text-red-300" />
+                    <span>{globalLiveListenersFormatted} ouvintes assistindo</span>
                   </span>
                 </div>
                 <p className="text-xs text-green-200">
