@@ -23,12 +23,16 @@ import {
   ExternalLink,
   Users,
   SkipForward,
+  SkipBack,
   Megaphone,
   Trophy,
   RefreshCw,
   Share2,
   Copy,
   Download,
+  Film,
+  Shuffle,
+  Maximize2,
 } from 'lucide-react';
 import StationList from '../components/StationList';
 import { useRadio } from '../contexts/RadioContext';
@@ -40,7 +44,6 @@ import 'swiper/css/navigation';
 import 'swiper/css/pagination';
 import { Navigation, Pagination, Autoplay } from 'swiper/modules';
 
-// Estende a tipagem para garantir acesso a homepage, city, state e possíveis metadados de faixa
 interface ExtendedRadioStation extends RadioStation {
   homepage?: string;
   city?: string;
@@ -51,7 +54,6 @@ interface ExtendedRadioStation extends RadioStation {
   song?: string;
 }
 
-// Tipagem dos dados retornados pela Deezer API
 interface DeezerNowPlaying {
   trackId: number;
   title: string;
@@ -63,7 +65,6 @@ interface DeezerNowPlaying {
   fetchedAt: number;
 }
 
-// Tipagem para o ranking Top 20 da Deezer
 interface DeezerChartTrack {
   id: number;
   rank: number;
@@ -76,9 +77,16 @@ interface DeezerChartTrack {
   deezerLink?: string;
 }
 
-// ============================================================================
-// CONFIGURAÇÃO DE COMERCIAIS PRÉ-ROLL (30s, PULAR APÓS 5s)
-// ============================================================================
+interface MusicClipItem {
+  id: string;
+  title: string;
+  artist: string;
+  genre: string;
+  coverUrl: string;
+  videoUrl: string;
+  sourceLabel: string;
+}
+
 interface PreRollAd {
   id: string;
   title: string;
@@ -123,26 +131,36 @@ const PRE_ROLL_ADS: PreRollAd[] = [
   },
 ];
 
-// Constantes oficiais da Rádio Jobs para compartilhamento e doação
 const SITE_SHARE_URL = 'https://www.radiojobs.com.br';
 const RADIOJOBS_BRAND_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const DONATION_QR_IMAGE_URL = 'https://radiojobs.com.br/qr2.png';
 const SECTION_DISPLAY_COUNT = 12;
 
-// Duração da recomendação prévia antes do comercial
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 
-// Limites de ouvintes fictícios ao vivo
 const MIN_LIVE_LISTENERS = 10;
 const MAX_LIVE_LISTENERS = 2879;
 
-// Intervalo de atualização do Top 20 Músicas Rádio Jobs (30 minutos)
 const DEEZER_TOP20_REFRESH_INTERVAL_MS = 1000 * 60 * 30;
 const TOP20_STORAGE_KEY = 'radiojobs_top20_state_v1';
 
-// Estilos variados para compor o Top 20 multi-gênero
+const CLIP_SEED_QUERIES = [
+  'sertanejo',
+  'pop hits',
+  'rock classics',
+  'mpb brasil',
+  'pagode',
+  'forro',
+  'funk brasil',
+  'electronic dance',
+  'gospel worship',
+  'reggae',
+  'hip hop',
+  'r&b soul',
+];
+
 const TOP20_STYLE_QUERIES: { label: string; query: string }[] = [
   { label: 'Sertanejo', query: 'sertanejo' },
   { label: 'Pop', query: 'pop hits' },
@@ -168,7 +186,6 @@ const TOP20_STYLE_QUERIES: { label: string; query: string }[] = [
   { label: 'Brega', query: 'brega romantico' },
 ];
 
-// Servidores Radio Browser com fallback automático
 const RADIO_BROWSER_MIRRORS = [
   'https://de2.api.radio-browser.info/json',
   'https://de1.api.radio-browser.info/json',
@@ -198,6 +215,40 @@ const stopSpeaking = () => {
     }
   } catch {
     // Ignora
+  }
+};
+
+// Busca clipes em vídeo (musicVideo) via iTunes Search API com fallback por termo
+const fetchItunesMusicVideos = async (term: string, limit = 12): Promise<MusicClipItem[]> => {
+  try {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 6500);
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+      term
+    )}&media=musicVideo&entity=musicVideo&country=BR&limit=${limit}`;
+
+    const res = await fetch(url, { signal: controller.signal });
+    window.clearTimeout(timeoutId);
+    if (!res.ok) return [];
+
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+
+    return results
+      .filter((item: any) => item?.previewUrl && (item?.trackName || item?.artistName))
+      .map((item: any, idx: number) => ({
+        id: String(item.trackId || `${term}-${idx}`),
+        title: String(item.trackName || 'Clipe Musical').trim(),
+        artist: String(item.artistName || 'Artista').trim(),
+        genre: String(item.primaryGenreName || term).trim(),
+        coverUrl: String(
+          item.artworkUrl100 || item.artworkUrl60 || FALLBACK_RADIO_LOGO
+        ).replace('100x100bb', '600x600bb'),
+        videoUrl: String(item.previewUrl),
+        sourceLabel: 'Clipe Oficial (iTunes)',
+      }));
+  } catch {
+    return [];
   }
 };
 
@@ -515,7 +566,6 @@ const fetchDeezerTrackForStation = async (
   return result;
 };
 
-// Lista estática de dados das rádios (Stories)
 const STORIES_DATA = [
   { name: 'Jovem Pan', logo: 'https://img.radios.com.br/radio/lg/radio13388_1757040203.jpg', url: 'https://jovempan.com.br' },
   { name: 'CBN', logo: 'https://s3.glbimg.com/v1/AUTH_3ec28e89a5754c7b937cbc7ade6b1ace/assets/common/cbn-1024x1024.svg', url: 'https://cbn.globoradio.globo.com' },
@@ -869,9 +919,6 @@ const loadImageForCanvas = (src: string): Promise<HTMLImageElement | null> =>
     img.src = src;
   });
 
-// ============================================================================
-// GERADOR DE CARD DE COMPARTILHAMENTO (CAPA + TEXTO + QR CODE R$ 10,00)
-// ============================================================================
 const generateShareCardBlob = async (
   stationName: string,
   stationLogoUrl: string,
@@ -921,7 +968,6 @@ const generateShareCardBlob = async (
   ctx.textAlign = 'center';
   ctx.fillText(`● AO VIVO • ${listenersText} OUVINTES`, 540, 201);
 
-  // Capa da Rádio / Artista (esquerda)
   ctx.save();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
@@ -934,7 +980,6 @@ const generateShareCardBlob = async (
   }
   ctx.restore();
 
-  // Badge logotipo da rádio no canto inferior esquerdo da capa
   if (radioImg) {
     ctx.save();
     ctx.beginPath();
@@ -949,7 +994,6 @@ const generateShareCardBlob = async (
     ctx.restore();
   }
 
-  // QR Code PIX R$ 10,00 (direita)
   ctx.save();
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
@@ -1127,6 +1171,9 @@ const HomePage: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const adAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const videoClipRef = useRef<HTMLVideoElement | null>(null);
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
+
   const adTimerRef = useRef<number | null>(null);
   const recTimerRef = useRef<number | null>(null);
   const recentTop20IdsRef = useRef<Set<number>>(new Set());
@@ -1139,10 +1186,7 @@ const HomePage: React.FC = () => {
   const [localMuted, setLocalMuted] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
 
-  // Pop-up de doação ao apertar Play
   const [showDonationModal, setShowDonationModal] = useState(false);
-
-  // Pop-up de compartilhamento social (abre após apertar em WhatsApp, X, Instagram, Facebook ou LinkedIn)
   const [sharePopup, setSharePopup] = useState<SharePopupPayload | null>(null);
   const [preparingShare, setPreparingShare] = useState(false);
 
@@ -1154,6 +1198,13 @@ const HomePage: React.FC = () => {
   const [isRefreshingTop20, setIsRefreshingTop20] = useState(false);
   const [top20UpdatedAt, setTop20UpdatedAt] = useState<string>('');
   const [playingPreviewId, setPlayingPreviewId] = useState<number | null>(null);
+
+  // Estado do Player de Clipes em Vídeo (sempre sorteia um clipe aleatório ao acessar)
+  const [clipsPool, setClipsPool] = useState<MusicClipItem[]>([]);
+  const [currentClip, setCurrentClip] = useState<MusicClipItem | null>(null);
+  const [loadingClips, setLoadingClips] = useState(true);
+  const [isClipPlaying, setIsClipPlaying] = useState(false);
+  const [clipAutoplayBlocked, setClipAutoplayBlocked] = useState(false);
 
   const [isPlayingRecommendation, setIsPlayingRecommendation] = useState(false);
   const [recommendedTrack, setRecommendedTrack] = useState<DeezerChartTrack | null>(null);
@@ -1171,7 +1222,155 @@ const HomePage: React.FC = () => {
     generateRandomLiveListeners()
   );
 
-  // Limpa URL de preview do blob ao fechar ou trocar o pop-up
+  const playRandomClipFromPool = useCallback(
+    (pool: MusicClipItem[], excludeId?: string, preferredQuery?: string) => {
+      if (!pool || pool.length === 0) return;
+
+      let candidates = pool.filter((c) => c.id !== excludeId);
+      if (candidates.length === 0) candidates = pool;
+
+      if (preferredQuery) {
+        const q = preferredQuery.toLowerCase();
+        const matching = candidates.filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.artist.toLowerCase().includes(q) ||
+            c.genre.toLowerCase().includes(q)
+        );
+        if (matching.length > 0) {
+          candidates = matching;
+        }
+      }
+
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      setCurrentClip(chosen);
+      setClipAutoplayBlocked(false);
+
+      window.setTimeout(() => {
+        const vid = videoClipRef.current;
+        if (!vid) return;
+        vid.src = chosen.videoUrl;
+        vid.load();
+        vid.volume = localMuted ? 0 : localVolume;
+        vid
+          .play()
+          .then(() => {
+            setIsClipPlaying(true);
+            setClipAutoplayBlocked(false);
+          })
+          .catch(() => {
+            // Tenta autoplay mutado caso o navegador bloqueie som ao entrar na página
+            vid.muted = true;
+            vid
+              .play()
+              .then(() => {
+                setIsClipPlaying(true);
+                setClipAutoplayBlocked(true);
+              })
+              .catch(() => {
+                setIsClipPlaying(false);
+                setClipAutoplayBlocked(true);
+              });
+          });
+      }, 60);
+    },
+    [localMuted, localVolume]
+  );
+
+  // Carrega pool de clipes em vídeo e sempre sorteia um aleatório ao acessar
+  const loadRandomMusicClipsPool = useCallback(async () => {
+    setLoadingClips(true);
+    try {
+      const shuffledQueries = [...CLIP_SEED_QUERIES].sort(() => Math.random() - 0.5).slice(0, 5);
+      const batches = await Promise.all(
+        shuffledQueries.map((q) => fetchItunesMusicVideos(q, 10))
+      );
+
+      const seen = new Set<string>();
+      const merged: MusicClipItem[] = [];
+      for (const list of batches) {
+        for (const item of list) {
+          if (!seen.has(item.videoUrl)) {
+            seen.add(item.videoUrl);
+            merged.push(item);
+          }
+        }
+      }
+
+      if (merged.length > 0) {
+        setClipsPool(merged);
+        playRandomClipFromPool(merged);
+      }
+    } finally {
+      setLoadingClips(false);
+    }
+  }, [playRandomClipFromPool]);
+
+  useEffect(() => {
+    loadRandomMusicClipsPool();
+  }, [loadRandomMusicClipsPool]);
+
+  const handleToggleClipPlay = useCallback(() => {
+    const vid = videoClipRef.current;
+    if (!vid || !currentClip) return;
+
+    if (vid.paused) {
+      if (previewAudioRef.current && !previewAudioRef.current.paused) {
+        previewAudioRef.current.pause();
+        setPlayingPreviewId(null);
+      }
+      vid.muted = localMuted;
+      vid.volume = localMuted ? 0 : localVolume;
+      vid
+        .play()
+        .then(() => {
+          setIsClipPlaying(true);
+          setClipAutoplayBlocked(false);
+        })
+        .catch(() => setIsClipPlaying(false));
+    } else {
+      vid.pause();
+      setIsClipPlaying(false);
+    }
+  }, [currentClip, localMuted, localVolume]);
+
+  const handlePlayTrackAsClip = useCallback(
+    async (track: DeezerChartTrack) => {
+      if (previewAudioRef.current && !previewAudioRef.current.paused) {
+        previewAudioRef.current.pause();
+        setPlayingPreviewId(null);
+      }
+
+      const query = `${track.artist} ${track.title}`.trim();
+      const found = await fetchItunesMusicVideos(query, 4);
+
+      if (found.length > 0) {
+        const clip = found[0];
+        setClipsPool((prev) => [clip, ...prev.filter((p) => p.videoUrl !== clip.videoUrl)]);
+        setCurrentClip(clip);
+        setClipAutoplayBlocked(false);
+
+        window.setTimeout(() => {
+          const vid = videoClipRef.current;
+          if (!vid) return;
+          vid.src = clip.videoUrl;
+          vid.load();
+          vid.muted = localMuted;
+          vid.volume = localMuted ? 0 : localVolume;
+          vid
+            .play()
+            .then(() => setIsClipPlaying(true))
+            .catch(() => setIsClipPlaying(false));
+        }, 60);
+      } else {
+        playRandomClipFromPool(clipsPool, currentClip?.id, track.genre);
+      }
+
+      videoContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    },
+    [clipsPool, currentClip?.id, localMuted, localVolume, playRandomClipFromPool]
+  );
+
   const closeSharePopup = useCallback(() => {
     setSharePopup((prev) => {
       if (prev?.cardPreviewUrl) {
@@ -1268,9 +1467,13 @@ const HomePage: React.FC = () => {
     return () => window.clearInterval(chartInterval);
   }, [loadDeezerTop20]);
 
-  const handleToggleDeezerPreview = useCallback(
-    (track: DeezerChartTrack) => {
-      if (!track.previewUrl || !previewAudioRef.current) return;
+  const handlePlayTop20Preview = useCallback(
+    (track: DeezerChartTrack, e?: React.MouseEvent) => {
+      if (e) e.stopPropagation();
+
+      if (!track.previewUrl || !previewAudioRef.current) {
+        return;
+      }
 
       if (playingPreviewId === track.id && !isPlayingRecommendation) {
         previewAudioRef.current.pause();
@@ -1286,6 +1489,11 @@ const HomePage: React.FC = () => {
       setIsPlayingRecommendation(false);
       setRecommendedTrack(null);
 
+      if (videoClipRef.current && !videoClipRef.current.paused) {
+        videoClipRef.current.pause();
+        setIsClipPlaying(false);
+      }
+
       if (audioRef.current && !audioRef.current.paused) {
         audioRef.current.pause();
         setLocalIsPlaying(false);
@@ -1293,6 +1501,7 @@ const HomePage: React.FC = () => {
 
       previewAudioRef.current.pause();
       previewAudioRef.current.src = track.previewUrl;
+      previewAudioRef.current.currentTime = 0;
       previewAudioRef.current.volume = localMuted ? 0 : localVolume;
       previewAudioRef.current
         .play()
@@ -1576,6 +1785,10 @@ const HomePage: React.FC = () => {
     if (previewAudioRef.current) {
       previewAudioRef.current.volume = localMuted ? 0 : localVolume;
     }
+    if (videoClipRef.current) {
+      videoClipRef.current.muted = localMuted;
+      videoClipRef.current.volume = localMuted ? 0 : localVolume;
+    }
   }, [localVolume, localMuted]);
 
   useEffect(() => {
@@ -1603,6 +1816,10 @@ const HomePage: React.FC = () => {
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
         setPlayingPreviewId(null);
+      }
+      if (videoClipRef.current && !videoClipRef.current.paused) {
+        videoClipRef.current.pause();
+        setIsClipPlaying(false);
       }
 
       syncDeezerForStation(station, false);
@@ -1762,6 +1979,10 @@ const HomePage: React.FC = () => {
       if (audioRef.current) audioRef.current.pause();
       if (adAudioRef.current) adAudioRef.current.pause();
       if (previewAudioRef.current) previewAudioRef.current.pause();
+      if (videoClipRef.current && !videoClipRef.current.paused) {
+        videoClipRef.current.pause();
+        setIsClipPlaying(false);
+      }
 
       setLocalIsPlaying(false);
       setIsPlayingAd(false);
@@ -1843,14 +2064,13 @@ const HomePage: React.FC = () => {
     ]
   );
 
-  // ============================================================================
-  // ABRE O POP-UP APÓS APERTAR EM CADA LOGO DE REDE SOCIAL
-  // ============================================================================
   const handleShareStation = useCallback(
     async (
       platform: SocialPlatform,
       targetStation?: ExtendedRadioStation | null,
-      e?: React.MouseEvent
+      e?: React.MouseEvent,
+      customTrackLabel?: string,
+      customCoverUrl?: string
     ) => {
       if (e) e.stopPropagation();
 
@@ -1866,7 +2086,7 @@ const HomePage: React.FC = () => {
           ? stationToShare.favicon
           : RADIOJOBS_BRAND_LOGO;
 
-      const stationLogoUrl = stationTrack?.coverUrl || radioLogoUrl;
+      const stationLogoUrl = customCoverUrl || stationTrack?.coverUrl || radioLogoUrl;
       const locationLabel = formatStationLocation(stationToShare);
       const listenersCountFormatted = getStationListenersCount(
         stationToShare?.stationuuid
@@ -1880,9 +2100,9 @@ const HomePage: React.FC = () => {
         RADIOJOBS_BRAND_LOGO
       )}&qr=${encodeURIComponent(DONATION_QR_IMAGE_URL)}`;
 
-      const artistTrackText = stationTrack
-        ? `${stationTrack.artist} - ${stationTrack.title}`
-        : undefined;
+      const artistTrackText =
+        customTrackLabel ||
+        (stationTrack ? `${stationTrack.artist} - ${stationTrack.title}` : undefined);
       const trackText = artistTrackText ? ` — Tocando "${artistTrackText}"` : '';
 
       const shareText = `📻 Estou ouvindo ${stationName} (${locationLabel})${trackText} ao vivo com ${listenersCountFormatted} ouvintes na Rádio Jobs!\n\n💚 Ajude a manter a Rádio Jobs no ar com uma doação de R$ 10,00 (QR Code: ${DONATION_QR_IMAGE_URL}):`;
@@ -2823,9 +3043,7 @@ const HomePage: React.FC = () => {
 
   return (
     <div className="flex flex-col pb-28">
-      {/* ===================================================================== */}
-      {/* POP-UP DE COMPARTILHAMENTO REAL (WHATSAPP, X, INSTAGRAM, FACE, LINKEDIN) */}
-      {/* ===================================================================== */}
+      {/* POP-UP DE COMPARTILHAMENTO REAL */}
       {preparingShare && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
           <div className="bg-white rounded-2xl px-6 py-4 shadow-2xl flex items-center gap-3 border border-green-400">
@@ -2858,7 +3076,6 @@ const HomePage: React.FC = () => {
               <X size={18} />
             </button>
 
-            {/* Banner de Doação R$ 10,00 */}
             <div className="bg-gradient-to-r from-green-800 via-green-700 to-emerald-700 px-5 py-4 text-white">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase bg-yellow-400 text-gray-950 mb-1.5">
                 <Share2 className="w-3 h-3" />
@@ -2874,7 +3091,6 @@ const HomePage: React.FC = () => {
             </div>
 
             <div className="p-4 sm:p-6 space-y-4">
-              {/* Logotipo da Rádio + Artista no ar + Ouvintes + QR Code qr2.png */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center bg-gray-50 rounded-2xl p-4 border border-gray-200">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="relative w-20 h-20 rounded-2xl overflow-hidden border-2 border-green-600 bg-white flex-shrink-0 shadow-sm">
@@ -2912,7 +3128,6 @@ const HomePage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* QR Code Oficial qr2.png */}
                 <div className="flex items-center justify-center sm:justify-end gap-3">
                   <div className="text-right">
                     <p className="text-[11px] font-extrabold uppercase text-green-700">
@@ -2931,7 +3146,6 @@ const HomePage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Prévia do Card gerado para compartilhamento */}
               {sharePopup.cardPreviewUrl && (
                 <div className="bg-gray-900 rounded-2xl p-3 border border-gray-800 flex flex-col sm:flex-row items-center gap-3">
                   <img
@@ -2976,7 +3190,6 @@ const HomePage: React.FC = () => {
                 </div>
               )}
 
-              {/* Trocar rede social dentro do mesmo pop-up */}
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
                 {(['whatsapp', 'facebook', 'x', 'linkedin', 'instagram'] as SocialPlatform[]).map(
                   (plat) => (
@@ -2986,7 +3199,11 @@ const HomePage: React.FC = () => {
                       onClick={() => handleShareStation(plat, activeStation)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition ${
                         SOCIAL_PLATFORM_META[plat].buttonClass
-                      } ${sharePopup.platform === plat ? 'ring-2 ring-yellow-400 ring-offset-2' : 'opacity-80 hover:opacity-100'}`}
+                      } ${
+                        sharePopup.platform === plat
+                          ? 'ring-2 ring-yellow-400 ring-offset-2'
+                          : 'opacity-80 hover:opacity-100'
+                      }`}
                     >
                       {SocialIcons[plat]}
                       <span>{SOCIAL_PLATFORM_META[plat].label}</span>
@@ -2995,7 +3212,6 @@ const HomePage: React.FC = () => {
                 )}
               </div>
 
-              {/* Ações finais */}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <button
                   type="button"
@@ -3020,9 +3236,7 @@ const HomePage: React.FC = () => {
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* POP-UP DE DOAÇÃO R$ 10,00 (ABRE AO APERTAR PLAY NA RÁDIO)             */}
-      {/* ===================================================================== */}
+      {/* POP-UP DE DOAÇÃO R$ 10,00 */}
       {showDonationModal && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-fade-in"
@@ -3082,7 +3296,6 @@ const HomePage: React.FC = () => {
         </div>
       )}
 
-      {/* Notificação flutuante ao compartilhar */}
       {shareFeedback && (
         <div className="fixed top-4 right-4 z-50 max-w-md bg-gray-900 text-white px-4 py-3 rounded-2xl shadow-2xl border border-green-500/40 flex items-center gap-3 animate-fade-in">
           <div className="w-8 h-8 rounded-full bg-green-600/20 text-green-400 flex items-center justify-center flex-shrink-0">
@@ -3650,7 +3863,7 @@ const HomePage: React.FC = () => {
       </section>
 
       {/* TOP 20 MÚSICAS RÁDIO JOBS */}
-      <section className="w-full max-w-[1515px] mx-auto px-4 mb-12">
+      <section className="w-full max-w-[1515px] mx-auto px-4 mb-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 md:mb-6">
           <div className="flex items-center gap-2.5">
             <div className="relative flex items-center justify-center w-9 h-9 md:w-10 md:h-10 rounded-xl bg-green-100 text-green-600 flex-shrink-0">
@@ -3668,7 +3881,7 @@ const HomePage: React.FC = () => {
                 </span>
               </h2>
               <p className="text-xs md:text-sm text-gray-500 mt-0.5">
-                Rotação automática a cada 30 minutos com vários estilos • Atualize quando quiser
+                Rotação automática a cada 30 minutos com vários estilos • Clique em "Clipe" para abrir no player abaixo
                 {top20UpdatedAt ? ` • Última atualização: ${top20UpdatedAt}` : ''}
               </p>
             </div>
@@ -3736,12 +3949,10 @@ const HomePage: React.FC = () => {
               return (
                 <div
                   key={track.id}
-                  onClick={() => handleToggleDeezerPreview(track)}
-                  className={`group relative rounded-2xl p-2.5 sm:p-3.5 border transition-all duration-300 flex items-center gap-2.5 sm:gap-3 ${
-                    track.previewUrl ? 'cursor-pointer' : ''
-                  } ${
+                  onClick={() => handlePlayTrackAsClip(track)}
+                  className={`group relative rounded-2xl p-2.5 sm:p-3.5 border transition-all duration-300 cursor-pointer flex items-center gap-2.5 sm:gap-3 ${
                     isPreviewPlaying
-                      ? 'bg-green-50/70 border-green-500 ring-2 ring-green-400/50 shadow-md'
+                      ? 'bg-green-50/80 border-green-600 ring-2 ring-green-400/60 shadow-md'
                       : 'bg-white border-gray-100 shadow-sm hover:shadow-lg hover:border-green-400'
                   }`}
                 >
@@ -3760,31 +3971,17 @@ const HomePage: React.FC = () => {
                       }}
                       className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
                     />
-                    {track.previewUrl && (
-                      <div
-                        className={`absolute inset-0 transition-opacity flex items-center justify-center ${
-                          isPreviewPlaying
-                            ? 'bg-green-900/55 opacity-100'
-                            : 'bg-black/45 opacity-0 group-hover:opacity-100'
-                        }`}
-                      >
-                        {isPreviewPlaying ? (
-                          <Pause className="w-5 h-5 text-white fill-white" />
-                        ) : (
-                          <Play className="w-5 h-5 text-white fill-white ml-0.5" />
-                        )}
-                      </div>
-                    )}
+                    <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                      <Film className="w-5 h-5 text-yellow-300" />
+                    </div>
                   </div>
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-1.5 mb-0.5">
-                      {track.genre && (
-                        <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-green-50 text-green-700 border border-green-200/80 truncate">
-                          {track.genre}
-                        </span>
-                      )}
-                    </div>
+                    {track.genre && (
+                      <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-green-50 text-green-700 border border-green-200/80 mb-0.5 truncate">
+                        {track.genre}
+                      </span>
+                    )}
                     <h3
                       title={track.title}
                       className={`text-xs sm:text-sm font-bold truncate transition-colors ${
@@ -3800,36 +3997,31 @@ const HomePage: React.FC = () => {
                       <Music className="w-3 h-3 text-yellow-500 flex-shrink-0" />
                       <span className="truncate">{track.artist}</span>
                     </p>
-                    <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePlayTrackAsClip(track);
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-400 text-gray-950 hover:bg-yellow-300 transition"
+                      >
+                        <Film className="w-2.5 h-2.5" />
+                        Clipe
+                      </button>
                       {track.previewUrl && (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleDeezerPreview(track);
-                          }}
+                          onClick={(e) => handlePlayTop20Preview(track, e)}
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full transition ${
                             isPreviewPlaying
                               ? 'bg-green-600 text-white'
                               : 'bg-green-100 text-green-700 hover:bg-green-600 hover:text-white'
                           }`}
                         >
-                          {isPreviewPlaying ? 'Pausar prévia' : 'Ouvir 30s'}
+                          {isPreviewPlaying ? 'Pausar' : '30s'}
                         </button>
                       )}
-                      <a
-                        href={`https://music.youtube.com/search?q=${encodeURIComponent(
-                          `${track.artist} ${track.title}`
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-blue-600 hover:text-blue-800 hover:underline transition"
-                        title="Abrir no YouTube Music"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        YouTube Music
-                      </a>
                     </div>
                   </div>
                 </div>
@@ -3837,6 +4029,177 @@ const HomePage: React.FC = () => {
             })}
           </div>
         )}
+      </section>
+
+      {/* PLAYER DE CLIPE EM VÍDEO (LOGO ABAIXO DO TOP 20 — SEMPRE ALEATÓRIO AO ACESSAR) */}
+      <section ref={videoContainerRef} className="w-full max-w-[1515px] mx-auto px-4 mb-12">
+        <div className="rounded-3xl bg-gradient-to-br from-gray-950 via-green-950 to-slate-950 text-white border-2 border-yellow-400/90 shadow-2xl overflow-hidden">
+          <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-yellow-400 text-gray-950 flex items-center justify-center shadow-md flex-shrink-0">
+                <Film className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-base sm:text-xl font-extrabold text-white">
+                    Player de Clipes Rádio Jobs
+                  </h3>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-red-600 text-white">
+                    <Shuffle className="w-3 h-3" />
+                    Aleatório ao acessar
+                  </span>
+                </div>
+                <p className="text-xs text-green-200">
+                  Reprodução em vídeo (clipe) • A cada acesso ou clique em Aleatório, sorteia um novo clipe
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => playRandomClipFromPool(clipsPool, currentClip?.id)}
+                disabled={loadingClips || clipsPool.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 hover:bg-yellow-300 text-gray-950 shadow-md transition active:scale-95 disabled:opacity-50"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Sortear Outro Clipe</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const el = videoContainerRef.current;
+                  if (el && el.requestFullscreen) {
+                    el.requestFullscreen().catch(() => {});
+                  }
+                }}
+                aria-label="Tela cheia do player de clipes"
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-0">
+            <div className="lg:col-span-8 relative bg-black aspect-video flex items-center justify-center overflow-hidden">
+              {loadingClips ? (
+                <div className="flex flex-col items-center gap-2 text-green-300">
+                  <Loader2 className="w-8 h-8 animate-spin" />
+                  <span className="text-xs font-bold">Sorteando clipe aleatório...</span>
+                </div>
+              ) : currentClip ? (
+                <>
+                  <video
+                    ref={videoClipRef}
+                    playsInline
+                    controls
+                    autoPlay
+                    muted={localMuted}
+                    poster={currentClip.coverUrl}
+                    onPlay={() => setIsClipPlaying(true)}
+                    onPause={() => setIsClipPlaying(false)}
+                    onEnded={() => playRandomClipFromPool(clipsPool, currentClip.id)}
+                    className="w-full h-full object-contain bg-black"
+                  />
+
+                  {clipAutoplayBlocked && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalMuted(false);
+                        if (videoClipRef.current) {
+                          videoClipRef.current.muted = false;
+                          videoClipRef.current.volume = localVolume;
+                          videoClipRef.current.play().catch(() => {});
+                        }
+                        setClipAutoplayBlocked(false);
+                      }}
+                      className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 shadow-lg hover:bg-yellow-300 transition"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      Ativar som do clipe
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="text-sm text-gray-400 p-6 text-center">
+                  Nenhum clipe disponível no momento.
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-4 p-5 sm:p-6 flex flex-col justify-between bg-gray-950/70 border-t lg:border-t-0 lg:border-l border-white/10">
+              {currentClip ? (
+                <div className="space-y-4">
+                  <div className="flex items-center gap-3.5">
+                    <img
+                      src={currentClip.coverUrl || FALLBACK_RADIO_LOGO}
+                      alt={`${currentClip.artist} - ${currentClip.title}`}
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
+                      }}
+                      className="w-16 h-16 rounded-2xl object-cover border border-yellow-400/70 flex-shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-green-500/20 text-green-300 border border-green-400/40">
+                        {currentClip.genre} • {currentClip.sourceLabel}
+                      </span>
+                      <h4 className="text-base sm:text-lg font-extrabold text-white truncate mt-1">
+                        {currentClip.title}
+                      </h4>
+                      <p className="text-xs sm:text-sm text-yellow-300 font-semibold truncate">
+                        {currentClip.artist}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 flex-wrap pt-2">
+                    <button
+                      type="button"
+                      onClick={handleToggleClipPlay}
+                      className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold bg-green-600 hover:bg-green-500 text-white transition active:scale-95"
+                    >
+                      {isClipPlaying ? (
+                        <>
+                          <Pause className="w-4 h-4 fill-current" />
+                          <span>Pausar Clipe</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>Assistir Clipe</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => playRandomClipFromPool(clipsPool, currentClip.id)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold bg-white/10 hover:bg-white/20 text-white transition"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                      <span>Próximo</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="mt-5 pt-4 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-gray-300">
+                <span>{clipsPool.length} clipes carregados na fila</span>
+                <button
+                  type="button"
+                  onClick={() => loadRandomMusicClipsPool()}
+                  className="inline-flex items-center gap-1 text-yellow-300 hover:underline font-bold"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Recarregar fila
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* SEÇÃO 3: RÁDIOS POR ESTADO */}
