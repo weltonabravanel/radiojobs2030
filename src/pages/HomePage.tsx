@@ -82,9 +82,8 @@ interface MusicClipItem {
   artist: string;
   genre: string;
   coverUrl: string;
-  videoUrl?: string;
-  audioPreviewUrl?: string;
-  mediaType: 'video' | 'audio';
+  videoUrl: string;
+  mediaType: 'video';
   sourceLabel: string;
 }
 
@@ -144,8 +143,9 @@ const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 const MIN_LIVE_LISTENERS = 10;
 const MAX_LIVE_LISTENERS = 2879;
 
-const DEEZER_TOP20_REFRESH_INTERVAL_MS = 1000 * 60 * 30;
-const TOP20_STORAGE_KEY = 'radiojobs_top20_state_v2';
+// Atualiza o Top 20 a cada 60 segundos
+const TOP20_REFRESH_INTERVAL_MS = 60 * 1000;
+const TOP20_HISTORY_STORAGE_KEY = 'radiojobs_top20_history_v3';
 
 // Diversidade gigantesca de estilos musicais (52 gêneros nacionais e internacionais)
 const TOP20_STYLE_QUERIES: { label: string; query: string }[] = [
@@ -203,8 +203,6 @@ const TOP20_STYLE_QUERIES: { label: string; query: string }[] = [
   { label: 'Afrobeat', query: 'afrobeats' },
 ];
 
-const CLIP_SEED_QUERIES = TOP20_STYLE_QUERIES.map((s) => s.query);
-
 const RADIO_BROWSER_MIRRORS = [
   'https://de2.api.radio-browser.info/json',
   'https://de1.api.radio-browser.info/json',
@@ -237,39 +235,45 @@ const stopSpeaking = () => {
   }
 };
 
-// Busca clipes em vídeo (musicVideo) via iTunes Search API
+// Busca exclusivamente clipes em vídeo (musicVideo) via iTunes Search API
 const fetchItunesMusicVideos = async (term: string, limit = 8): Promise<MusicClipItem[]> => {
-  try {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 6500);
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
-      term
-    )}&media=musicVideo&entity=musicVideo&country=BR&limit=${limit}`;
+  const countries = ['BR', 'US'];
+  for (const country of countries) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 6500);
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
+        term
+      )}&media=musicVideo&entity=musicVideo&country=${country}&limit=${limit}`;
 
-    const res = await fetch(url, { signal: controller.signal });
-    window.clearTimeout(timeoutId);
-    if (!res.ok) return [];
+      const res = await fetch(url, { signal: controller.signal });
+      window.clearTimeout(timeoutId);
+      if (!res.ok) continue;
 
-    const data = await res.json();
-    const results = Array.isArray(data?.results) ? data.results : [];
+      const data = await res.json();
+      const results = Array.isArray(data?.results) ? data.results : [];
 
-    return results
-      .filter((item: any) => item?.previewUrl && (item?.trackName || item?.artistName))
-      .map((item: any, idx: number) => ({
-        id: String(item.trackId || `${term}-${idx}`),
-        title: String(item.trackName || 'Clipe Musical').trim(),
-        artist: String(item.artistName || 'Artista').trim(),
-        genre: String(item.primaryGenreName || term).trim(),
-        coverUrl: String(
-          item.artworkUrl100 || item.artworkUrl60 || FALLBACK_RADIO_LOGO
-        ).replace('100x100bb', '600x600bb'),
-        videoUrl: String(item.previewUrl),
-        mediaType: 'video' as const,
-        sourceLabel: 'Clipe Oficial (iTunes)',
-      }));
-  } catch {
-    return [];
+      const videos = results
+        .filter((item: any) => item?.previewUrl && (item?.trackName || item?.artistName))
+        .map((item: any, idx: number) => ({
+          id: String(item.trackId || `${term}-${country}-${idx}`),
+          title: String(item.trackName || 'Clipe Musical').trim(),
+          artist: String(item.artistName || 'Artista').trim(),
+          genre: String(item.primaryGenreName || term).trim(),
+          coverUrl: String(
+            item.artworkUrl100 || item.artworkUrl60 || FALLBACK_RADIO_LOGO
+          ).replace('100x100bb', '600x600bb'),
+          videoUrl: String(item.previewUrl),
+          mediaType: 'video' as const,
+          sourceLabel: `Clipe Oficial (${country})`,
+        }));
+
+      if (videos.length > 0) return videos;
+    } catch {
+      // Tenta próximo país
+    }
   }
+  return [];
 };
 
 // ============================================================================
@@ -413,21 +417,20 @@ const shuffleArray = <T,>(arr: T[]): T[] => {
   return copy;
 };
 
-// Seleciona 20 músicas de até 20 estilos DIFERENTES a cada atualização
+// Seleciona 20 músicas de até 20 estilos DIFERENTES a cada atualização/reload
 const fetchDiverseTop20FromDeezer = async (
   seed: number,
   excludeIds: Set<number>
 ): Promise<DeezerChartTrack[]> => {
   const randomOffset = Math.floor(Math.random() * 100);
-  const effectiveSeed = seed * 31 + randomOffset;
+  const effectiveSeed = seed * 37 + randomOffset;
 
-  // Embaralha todos os 52 estilos e pega 20 estilos distintos
   const selectedStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 20);
 
   const [chartSample, ...styleResults] = await Promise.all([
     fetchDeezerChartSampleJsonp(),
     ...selectedStyles.map((st, idx) => {
-      const offset = ((effectiveSeed + idx * 5) % 8) * 5;
+      const offset = ((effectiveSeed + idx * 7) % 12) * 5;
       return queryDeezerJsonp(st.query, 6, offset);
     }),
   ]);
@@ -467,7 +470,6 @@ const fetchDiverseTop20FromDeezer = async (
     });
   };
 
-  // Garante 1 música de cada um dos 20 estilos sorteados
   for (let sIdx = 0; sIdx < styleResults.length; sIdx++) {
     const list = shuffleArray(styleResults[sIdx] || []);
     for (const item of list) {
@@ -478,7 +480,6 @@ const fetchDiverseTop20FromDeezer = async (
     if (collected.length >= 20) break;
   }
 
-  // Fallback com chart geral caso algum estilo não retorne nada
   if (collected.length < 20 && Array.isArray(chartSample)) {
     for (const track of shuffleArray(chartSample)) {
       tryAdd(
@@ -497,7 +498,6 @@ const fetchDiverseTop20FromDeezer = async (
     }
   }
 
-  // Segundo fallback permitindo IDs já vistos recentemente
   if (collected.length < 20) {
     for (let sIdx = 0; sIdx < styleResults.length; sIdx++) {
       for (const item of shuffleArray(styleResults[sIdx] || [])) {
@@ -508,7 +508,6 @@ const fetchDiverseTop20FromDeezer = async (
     }
   }
 
-  // Embaralha a ordem final e numera de 1 a 20
   return shuffleArray(collected)
     .slice(0, 20)
     .map((track, idx) => ({
@@ -1200,13 +1199,13 @@ const HomePage: React.FC = () => {
   const adAudioRef = useRef<HTMLAudioElement | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const videoClipRef = useRef<HTMLVideoElement | null>(null);
-  const clipAudioRef = useRef<HTMLAudioElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
 
   const adTimerRef = useRef<number | null>(null);
   const recTimerRef = useRef<number | null>(null);
   const recentTop20IdsRef = useRef<Set<number>>(new Set());
-  const top20SeedRef = useRef<number>(0);
+  const top20SeedRef = useRef<number>(Math.floor(Math.random() * 10000));
+  const clipSearchSeqRef = useRef<number>(0);
 
   const [localActiveStation, setLocalActiveStation] = useState<ExtendedRadioStation | null>(null);
   const [localIsPlaying, setLocalIsPlaying] = useState(false);
@@ -1226,14 +1225,16 @@ const HomePage: React.FC = () => {
   const [loadingTop20, setLoadingTop20] = useState(true);
   const [isRefreshingTop20, setIsRefreshingTop20] = useState(false);
   const [top20UpdatedAt, setTop20UpdatedAt] = useState<string>('');
+  const [top20Countdown, setTop20Countdown] = useState<number>(60);
   const [playingPreviewId, setPlayingPreviewId] = useState<number | null>(null);
 
-  // Estado do Player de Clipes em Vídeo (toca aleatoriamente músicas do Top 20)
+  // Player de Clipes: SOMENTE vídeos selecionados vindos de músicas do Top 20
   const [currentClip, setCurrentClip] = useState<MusicClipItem | null>(null);
   const [currentTop20TrackId, setCurrentTop20TrackId] = useState<number | null>(null);
   const [loadingClip, setLoadingClip] = useState(true);
   const [isClipPlaying, setIsClipPlaying] = useState(false);
   const [clipAutoplayBlocked, setClipAutoplayBlocked] = useState(false);
+  const [clipStatusMessage, setClipStatusMessage] = useState<string>('');
 
   const [isPlayingRecommendation, setIsPlayingRecommendation] = useState(false);
   const [recommendedTrack, setRecommendedTrack] = useState<DeezerChartTrack | null>(null);
@@ -1251,98 +1252,118 @@ const HomePage: React.FC = () => {
     generateRandomLiveListeners()
   );
 
-  // Toca uma música específica do Top 20 no Player de Clipes (busca clipe oficial no iTunes; fallback para prévia Deezer)
+  // Busca exclusivamente um clipe em vídeo (imagem + vídeo) para uma música do Top 20,
+  // tentando outras faixas do Top 20 ou estilos caso a escolhida não tenha vídeo
   const playTop20TrackInClipPlayer = useCallback(
-    async (track: DeezerChartTrack, shouldScroll = false) => {
+    async (
+      track: DeezerChartTrack,
+      fallbackPool: DeezerChartTrack[] = [],
+      shouldScroll = false
+    ) => {
+      const searchSeq = ++clipSearchSeqRef.current;
+
       if (previewAudioRef.current && !previewAudioRef.current.paused) {
         previewAudioRef.current.pause();
         setPlayingPreviewId(null);
       }
-
-      if (videoClipRef.current) videoClipRef.current.pause();
-      if (clipAudioRef.current) clipAudioRef.current.pause();
+      if (videoClipRef.current) {
+        videoClipRef.current.pause();
+      }
 
       setLoadingClip(true);
-      setCurrentTop20TrackId(track.id);
       setClipAutoplayBlocked(false);
+      setClipStatusMessage('');
 
       try {
-        const query = `${track.artist} ${track.title}`.trim();
-        const found = await fetchItunesMusicVideos(query, 4);
+        const candidates = shuffleArray([
+          track,
+          ...fallbackPool.filter((t) => t.id !== track.id),
+        ]);
 
-        let clipToPlay: MusicClipItem;
-        if (found.length > 0 && found[0].videoUrl) {
-          clipToPlay = {
-            ...found[0],
-            genre: track.genre || found[0].genre,
-            coverUrl: track.coverUrl || found[0].coverUrl,
-            audioPreviewUrl: track.previewUrl,
-            mediaType: 'video',
-            sourceLabel: 'Clipe Oficial • Top 20',
-          };
-        } else {
-          clipToPlay = {
-            id: `top20-${track.id}`,
-            title: track.title,
-            artist: track.artist,
-            genre: track.genre || 'Diversos',
-            coverUrl: track.coverUrl || FALLBACK_RADIO_LOGO,
-            audioPreviewUrl: track.previewUrl,
-            mediaType: 'audio',
-            sourceLabel: 'Top 20 Rádio Jobs (Áudio HD)',
-          };
+        let matchedClip: MusicClipItem | null = null;
+        let matchedTrackId: number | null = null;
+
+        for (const candidate of candidates.slice(0, 8)) {
+          if (searchSeq !== clipSearchSeqRef.current) return;
+          const query = `${candidate.artist} ${candidate.title}`.trim();
+          const found = await fetchItunesMusicVideos(query, 4);
+          if (found.length > 0 && found[0].videoUrl) {
+            matchedClip = {
+              ...found[0],
+              genre: candidate.genre || found[0].genre,
+              coverUrl: candidate.coverUrl || found[0].coverUrl,
+              mediaType: 'video',
+              sourceLabel: 'Clipe Oficial • Top 20',
+            };
+            matchedTrackId = candidate.id;
+            break;
+          }
         }
 
-        setCurrentClip(clipToPlay);
+        // Se nenhuma faixa do Top 20 teve clipe direto, busca por estilos variados até achar um vídeo real
+        if (!matchedClip) {
+          const randomStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 5);
+          for (const st of randomStyles) {
+            if (searchSeq !== clipSearchSeqRef.current) return;
+            const found = await fetchItunesMusicVideos(st.query, 5);
+            if (found.length > 0 && found[0].videoUrl) {
+              const chosenVideo = found[Math.floor(Math.random() * found.length)];
+              matchedClip = {
+                ...chosenVideo,
+                genre: st.label,
+                mediaType: 'video',
+                sourceLabel: `Clipe Selecionado • ${st.label}`,
+              };
+              matchedTrackId = null;
+              break;
+            }
+          }
+        }
+
+        if (searchSeq !== clipSearchSeqRef.current) return;
+
+        if (!matchedClip) {
+          setCurrentClip(null);
+          setCurrentTop20TrackId(null);
+          setIsClipPlaying(false);
+          setClipStatusMessage('Nenhum clipe em vídeo encontrado agora. Clique em Sortear.');
+          return;
+        }
+
+        setCurrentTop20TrackId(matchedTrackId);
+        setCurrentClip(matchedClip);
 
         window.setTimeout(() => {
-          if (clipToPlay.mediaType === 'video' && videoClipRef.current && clipToPlay.videoUrl) {
-            const vid = videoClipRef.current;
-            vid.src = clipToPlay.videoUrl;
-            vid.load();
-            vid.muted = localMuted;
-            vid.volume = localMuted ? 0 : localVolume;
-            vid
-              .play()
-              .then(() => {
-                setIsClipPlaying(true);
-                setClipAutoplayBlocked(false);
-              })
-              .catch(() => {
-                vid.muted = true;
-                vid
-                  .play()
-                  .then(() => {
-                    setIsClipPlaying(true);
-                    setClipAutoplayBlocked(true);
-                  })
-                  .catch(() => {
-                    setIsClipPlaying(false);
-                    setClipAutoplayBlocked(true);
-                  });
-              });
-          } else if (clipAudioRef.current && clipToPlay.audioPreviewUrl) {
-            const aud = clipAudioRef.current;
-            aud.src = clipToPlay.audioPreviewUrl;
-            aud.load();
-            aud.muted = localMuted;
-            aud.volume = localMuted ? 0 : localVolume;
-            aud
-              .play()
-              .then(() => {
-                setIsClipPlaying(true);
-                setClipAutoplayBlocked(false);
-              })
-              .catch(() => {
-                setIsClipPlaying(false);
-                setClipAutoplayBlocked(true);
-              });
-          } else {
-            setIsClipPlaying(false);
-          }
+          if (searchSeq !== clipSearchSeqRef.current || !videoClipRef.current) return;
+          const vid = videoClipRef.current;
+          vid.src = matchedClip!.videoUrl;
+          vid.load();
+          vid.muted = localMuted;
+          vid.volume = localMuted ? 0 : localVolume;
+          vid
+            .play()
+            .then(() => {
+              setIsClipPlaying(true);
+              setClipAutoplayBlocked(false);
+            })
+            .catch(() => {
+              vid.muted = true;
+              vid
+                .play()
+                .then(() => {
+                  setIsClipPlaying(true);
+                  setClipAutoplayBlocked(true);
+                })
+                .catch(() => {
+                  setIsClipPlaying(false);
+                  setClipAutoplayBlocked(true);
+                });
+            });
         }, 80);
       } finally {
-        setLoadingClip(false);
+        if (searchSeq === clipSearchSeqRef.current) {
+          setLoadingClip(false);
+        }
       }
 
       if (shouldScroll) {
@@ -1352,7 +1373,7 @@ const HomePage: React.FC = () => {
     [localMuted, localVolume]
   );
 
-  // Sorteia uma música aleatória da lista atual do Top 20 e toca no Player de Clipes
+  // Sorteia uma música aleatória da lista atual do Top 20 e toca somente se houver clipe em vídeo
   const playRandomTrackFromTop20 = useCallback(
     (tracksList: DeezerChartTrack[], excludeTrackId?: number | null) => {
       if (!tracksList || tracksList.length === 0) return;
@@ -1361,54 +1382,31 @@ const HomePage: React.FC = () => {
       if (candidates.length === 0) candidates = tracksList;
 
       const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-      playTop20TrackInClipPlayer(chosen, false);
+      playTop20TrackInClipPlayer(chosen, candidates, false);
     },
     [playTop20TrackInClipPlayer]
   );
 
   const handleToggleClipPlay = useCallback(() => {
-    if (!currentClip) return;
-
-    if (currentClip.mediaType === 'video' && videoClipRef.current) {
-      const vid = videoClipRef.current;
-      if (vid.paused) {
-        if (previewAudioRef.current && !previewAudioRef.current.paused) {
-          previewAudioRef.current.pause();
-          setPlayingPreviewId(null);
-        }
-        vid.muted = localMuted;
-        vid.volume = localMuted ? 0 : localVolume;
-        vid
-          .play()
-          .then(() => {
-            setIsClipPlaying(true);
-            setClipAutoplayBlocked(false);
-          })
-          .catch(() => setIsClipPlaying(false));
-      } else {
-        vid.pause();
-        setIsClipPlaying(false);
+    if (!currentClip || !videoClipRef.current) return;
+    const vid = videoClipRef.current;
+    if (vid.paused) {
+      if (previewAudioRef.current && !previewAudioRef.current.paused) {
+        previewAudioRef.current.pause();
+        setPlayingPreviewId(null);
       }
-    } else if (clipAudioRef.current && currentClip.audioPreviewUrl) {
-      const aud = clipAudioRef.current;
-      if (aud.paused) {
-        if (previewAudioRef.current && !previewAudioRef.current.paused) {
-          previewAudioRef.current.pause();
-          setPlayingPreviewId(null);
-        }
-        aud.muted = localMuted;
-        aud.volume = localMuted ? 0 : localVolume;
-        aud
-          .play()
-          .then(() => {
-            setIsClipPlaying(true);
-            setClipAutoplayBlocked(false);
-          })
-          .catch(() => setIsClipPlaying(false));
-      } else {
-        aud.pause();
-        setIsClipPlaying(false);
-      }
+      vid.muted = localMuted;
+      vid.volume = localMuted ? 0 : localVolume;
+      vid
+        .play()
+        .then(() => {
+          setIsClipPlaying(true);
+          setClipAutoplayBlocked(false);
+        })
+        .catch(() => setIsClipPlaying(false));
+    } else {
+      vid.pause();
+      setIsClipPlaying(false);
     }
   }, [currentClip, localMuted, localVolume]);
 
@@ -1422,77 +1420,61 @@ const HomePage: React.FC = () => {
   }, []);
 
   const loadDeezerTop20 = useCallback(
-    async (isManual = false) => {
+    async (isManual = false, forceNewOnReload = true) => {
       if (isManual) {
         setIsRefreshingTop20(true);
-        top20SeedRef.current += 1;
+        top20SeedRef.current += Math.floor(Math.random() * 97) + 13;
       } else {
         setLoadingTop20(true);
+        if (forceNewOnReload) {
+          top20SeedRef.current = Math.floor(Math.random() * 100000) + Date.now() % 997;
+        }
       }
 
-      try {
-        let savedSeed = top20SeedRef.current;
-        let savedBucket = Math.floor(Date.now() / DEEZER_TOP20_REFRESH_INTERVAL_MS);
+      setTop20Countdown(60);
 
+      try {
         try {
-          const raw = localStorage.getItem(TOP20_STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (typeof parsed?.seed === 'number') {
-              savedSeed = isManual ? parsed.seed + 1 : parsed.seed;
-              top20SeedRef.current = savedSeed;
+          const rawHist = localStorage.getItem(TOP20_HISTORY_STORAGE_KEY);
+          if (rawHist) {
+            const parsedHist = JSON.parse(rawHist);
+            if (Array.isArray(parsedHist?.recentIds)) {
+              recentTop20IdsRef.current = new Set<number>(parsedHist.recentIds.slice(-160));
             }
-            if (Array.isArray(parsed?.recentIds)) {
-              recentTop20IdsRef.current = new Set<number>(parsed.recentIds.slice(-120));
-            }
-            if (
-              !isManual &&
-              Array.isArray(parsed?.tracks) &&
-              parsed.tracks.length > 0 &&
-              parsed.bucket === savedBucket
-            ) {
-              setDeezerTop20(parsed.tracks);
-              if (parsed.updatedAt) setTop20UpdatedAt(parsed.updatedAt);
-              setLoadingTop20(false);
-              playRandomTrackFromTop20(parsed.tracks);
-              return;
-            }
-            savedBucket = Math.floor(Date.now() / DEEZER_TOP20_REFRESH_INTERVAL_MS);
           }
         } catch {
           // Ignora erro de localStorage
         }
 
-        const tracks = await fetchDiverseTop20FromDeezer(savedSeed, recentTop20IdsRef.current);
+        const tracks = await fetchDiverseTop20FromDeezer(
+          top20SeedRef.current,
+          recentTop20IdsRef.current
+        );
+
         if (tracks && tracks.length > 0) {
           setDeezerTop20(tracks);
           const nowLabel = new Date().toLocaleTimeString('pt-BR', {
             hour: '2-digit',
             minute: '2-digit',
+            second: '2-digit',
           });
           setTop20UpdatedAt(nowLabel);
 
           const nextRecent = Array.from(
             new Set([...Array.from(recentTop20IdsRef.current), ...tracks.map((t) => t.id)])
-          ).slice(-120);
+          ).slice(-160);
           recentTop20IdsRef.current = new Set(nextRecent);
 
           try {
             localStorage.setItem(
-              TOP20_STORAGE_KEY,
-              JSON.stringify({
-                bucket: savedBucket,
-                seed: savedSeed,
-                tracks,
-                recentIds: nextRecent,
-                updatedAt: nowLabel,
-              })
+              TOP20_HISTORY_STORAGE_KEY,
+              JSON.stringify({ recentIds: nextRecent })
             );
           } catch {
             // Ignora erro de quota
           }
 
-          // Sempre sorteia e toca uma música aleatória do Top 20 no Player de Clipes
+          // Sempre sorteia e toca uma música aleatória do novo Top 20 no Player de Clipes
           playRandomTrackFromTop20(tracks);
         }
       } catch (err) {
@@ -1505,14 +1487,23 @@ const HomePage: React.FC = () => {
     [playRandomTrackFromTop20]
   );
 
+  // Carrega novas músicas ao abrir/atualizar a página e renova o Top 20 a cada 60 segundos
   useEffect(() => {
-    loadDeezerTop20(false);
-    const chartInterval = window.setInterval(() => {
-      top20SeedRef.current += 1;
-      loadDeezerTop20(false);
-    }, DEEZER_TOP20_REFRESH_INTERVAL_MS);
+    loadDeezerTop20(false, true);
 
-    return () => window.clearInterval(chartInterval);
+    const chartInterval = window.setInterval(() => {
+      top20SeedRef.current += Math.floor(Math.random() * 131) + 29;
+      loadDeezerTop20(true, false);
+    }, TOP20_REFRESH_INTERVAL_MS);
+
+    const countdownInterval = window.setInterval(() => {
+      setTop20Countdown((prev) => (prev <= 1 ? 60 : prev - 1));
+    }, 1000);
+
+    return () => {
+      window.clearInterval(chartInterval);
+      window.clearInterval(countdownInterval);
+    };
   }, [loadDeezerTop20]);
 
   const handlePlayTop20Preview = useCallback(
@@ -1539,10 +1530,6 @@ const HomePage: React.FC = () => {
 
       if (videoClipRef.current && !videoClipRef.current.paused) {
         videoClipRef.current.pause();
-        setIsClipPlaying(false);
-      }
-      if (clipAudioRef.current && !clipAudioRef.current.paused) {
-        clipAudioRef.current.pause();
         setIsClipPlaying(false);
       }
 
@@ -1841,10 +1828,6 @@ const HomePage: React.FC = () => {
       videoClipRef.current.muted = localMuted;
       videoClipRef.current.volume = localMuted ? 0 : localVolume;
     }
-    if (clipAudioRef.current) {
-      clipAudioRef.current.muted = localMuted;
-      clipAudioRef.current.volume = localMuted ? 0 : localVolume;
-    }
   }, [localVolume, localMuted]);
 
   useEffect(() => {
@@ -1877,10 +1860,6 @@ const HomePage: React.FC = () => {
         videoClipRef.current.pause();
         setIsClipPlaying(false);
       }
-      if (clipAudioRef.current && !clipAudioRef.current.paused) {
-        clipAudioRef.current.pause();
-        setIsClipPlaying(false);
-      }
 
       syncDeezerForStation(station, false);
 
@@ -1896,7 +1875,7 @@ const HomePage: React.FC = () => {
           await playStation(station);
           setTimeout(() => {
             const hasGlobalAudio = document.querySelector(
-              'audio:not(#home-fallback-audio):not(#home-ad-audio):not(#deezer-preview-audio):not(#clip-audio-fallback)'
+              'audio:not(#home-fallback-audio):not(#home-ad-audio):not(#deezer-preview-audio)'
             );
             if (!hasGlobalAudio) {
               playWithLocalPlayer(station);
@@ -2041,10 +2020,6 @@ const HomePage: React.FC = () => {
       if (previewAudioRef.current) previewAudioRef.current.pause();
       if (videoClipRef.current && !videoClipRef.current.paused) {
         videoClipRef.current.pause();
-        setIsClipPlaying(false);
-      }
-      if (clipAudioRef.current && !clipAudioRef.current.paused) {
-        clipAudioRef.current.pause();
         setIsClipPlaying(false);
       }
 
@@ -3412,16 +3387,6 @@ const HomePage: React.FC = () => {
         }}
       />
 
-      {/* Áudio de fallback para o Player de Clipes quando não houver vídeo no iTunes */}
-      <audio
-        id="clip-audio-fallback"
-        ref={clipAudioRef}
-        preload="none"
-        onPlay={() => setIsClipPlaying(true)}
-        onPause={() => setIsClipPlaying(false)}
-        onEnded={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-      />
-
       {/* 1. TAGS SUGESTIVAS DE RÁDIOS */}
       <section className="w-full max-w-[1515px] mx-auto px-4 mb-2 md:mb-6 relative z-30 -mt-10 md:-mt-20">
         <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide pb-2">
@@ -3936,7 +3901,7 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* TOP 20 MÚSICAS RÁDIO JOBS */}
+      {/* TOP 20 MÚSICAS RÁDIO JOBS (ATUALIZA A CADA 60s E AO RECARREGAR) */}
       <section className="w-full max-w-[1515px] mx-auto px-4 mb-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 md:mb-6">
           <div className="flex items-center gap-2.5">
@@ -3953,17 +3918,20 @@ const HomePage: React.FC = () => {
                 <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-green-100 text-green-700 border border-green-200 uppercase tracking-wider">
                   {TOP20_STYLE_QUERIES.length}+ Estilos
                 </span>
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-yellow-100 text-yellow-800 border border-yellow-300">
+                  Atualiza em {top20Countdown}s
+                </span>
               </h2>
               <p className="text-xs md:text-sm text-gray-500 mt-0.5">
-                Diversidade total com 20 estilos diferentes sorteados a cada atualização • As músicas tocam no Player de Clipes abaixo
-                {top20UpdatedAt ? ` • Última atualização: ${top20UpdatedAt}` : ''}
+                Novas músicas de 20 estilos a cada 60s e ao atualizar • Selecionadas aleatoriamente para o Player de Clipes
+                {top20UpdatedAt ? ` • Última: ${top20UpdatedAt}` : ''}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => loadDeezerTop20(true)}
+            onClick={() => loadDeezerTop20(true, true)}
             disabled={isRefreshingTop20 || loadingTop20}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full text-xs font-bold bg-white hover:bg-green-50 text-green-700 border border-gray-200 hover:border-green-400 shadow-sm transition active:scale-95 disabled:opacity-60 self-start sm:self-auto"
             title="Sortear 20 novas músicas de estilos diferentes e atualizar o Player de Clipes"
@@ -3996,7 +3964,7 @@ const HomePage: React.FC = () => {
             </p>
             <button
               type="button"
-              onClick={() => loadDeezerTop20(true)}
+              onClick={() => loadDeezerTop20(true, true)}
               className="mt-3 px-4 py-1.5 rounded-full text-xs font-bold bg-green-600 text-white hover:bg-green-700 transition"
             >
               Tentar novamente
@@ -4024,7 +3992,7 @@ const HomePage: React.FC = () => {
               return (
                 <div
                   key={track.id}
-                  onClick={() => playTop20TrackInClipPlayer(track, true)}
+                  onClick={() => playTop20TrackInClipPlayer(track, deezerTop20, true)}
                   className={`group relative rounded-2xl p-2.5 sm:p-3.5 border transition-all duration-300 cursor-pointer flex items-center gap-2.5 sm:gap-3 ${
                     isPlayingInClip
                       ? 'bg-yellow-50/90 border-yellow-500 ring-2 ring-yellow-400/70 shadow-md'
@@ -4092,7 +4060,7 @@ const HomePage: React.FC = () => {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          playTop20TrackInClipPlayer(track, true);
+                          playTop20TrackInClipPlayer(track, deezerTop20, true);
                         }}
                         className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-yellow-400 text-gray-950 hover:bg-yellow-300 transition"
                       >
@@ -4121,7 +4089,7 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* PLAYER DE CLIPES RÁDIO JOBS (SINCRONIZADO ALEATORIAMENTE COM O TOP 20) */}
+      {/* PLAYER DE CLIPES RÁDIO JOBS (SOMENTE CLIPES EM VÍDEO SELECIONADOS DO TOP 20) */}
       <section ref={videoContainerRef} className="w-full max-w-[1515px] mx-auto px-4 mb-12">
         <div className="rounded-3xl bg-gradient-to-br from-gray-950 via-green-950 to-slate-950 text-white border-2 border-yellow-400/90 shadow-2xl overflow-hidden">
           <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -4136,11 +4104,11 @@ const HomePage: React.FC = () => {
                   </h3>
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-red-600 text-white">
                     <Shuffle className="w-3 h-3" />
-                    Aleatório do Top 20
+                    Só Clipes em Vídeo • Top 20
                   </span>
                 </div>
                 <p className="text-xs text-green-200">
-                  Toca músicas aleatórias do Top 20 com diversidade de {TOP20_STYLE_QUERIES.length}+ estilos • Troque clicando em Sortear ou Atualizar
+                  Exibe exclusivamente clipes com imagem/vídeo selecionados do Top 20 ({TOP20_STYLE_QUERIES.length}+ estilos)
                 </p>
               </div>
             </div>
@@ -4153,7 +4121,7 @@ const HomePage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 hover:bg-yellow-300 text-gray-950 shadow-md transition active:scale-95 disabled:opacity-50"
               >
                 <Shuffle className="w-3.5 h-3.5" />
-                <span>Sortear do Top 20</span>
+                <span>Sortear Clipe do Top 20</span>
               </button>
 
               <button
@@ -4178,70 +4146,34 @@ const HomePage: React.FC = () => {
                 <div className="flex flex-col items-center gap-2 text-green-300">
                   <Loader2 className="w-8 h-8 animate-spin" />
                   <span className="text-xs font-bold">
-                    Carregando música aleatória do Top 20...
+                    Selecionando clipe em vídeo do Top 20...
                   </span>
                 </div>
               ) : currentClip ? (
                 <>
-                  {currentClip.mediaType === 'video' && currentClip.videoUrl ? (
-                    <video
-                      ref={videoClipRef}
-                      playsInline
-                      controls
-                      autoPlay
-                      muted={localMuted}
-                      poster={currentClip.coverUrl}
-                      onPlay={() => setIsClipPlaying(true)}
-                      onPause={() => setIsClipPlaying(false)}
-                      onEnded={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-                      className="w-full h-full object-contain bg-black"
-                    />
-                  ) : (
-                    <div className="relative w-full h-full flex flex-col items-center justify-center p-6 overflow-hidden">
-                      <img
-                        src={currentClip.coverUrl || FALLBACK_RADIO_LOGO}
-                        alt=""
-                        aria-hidden="true"
-                        className="absolute inset-0 w-full h-full object-cover opacity-30 blur-xl scale-110"
-                      />
-                      <div className="relative z-10 flex flex-col items-center text-center gap-4">
-                        <div className="relative">
-                          <img
-                            src={currentClip.coverUrl || FALLBACK_RADIO_LOGO}
-                            alt={`${currentClip.artist} - ${currentClip.title}`}
-                            className={`w-40 h-40 sm:w-52 sm:h-52 rounded-3xl object-cover border-4 border-yellow-400 shadow-2xl ${
-                              isClipPlaying ? 'animate-pulse' : ''
-                            }`}
-                          />
-                        </div>
-                        <div>
-                          <span className="inline-block px-3 py-1 rounded-full text-[10px] font-extrabold uppercase bg-green-600/90 text-white mb-2">
-                            {currentClip.genre} • Prévia de Áudio
-                          </span>
-                          <h4 className="text-lg sm:text-2xl font-extrabold text-white drop-shadow">
-                            {currentClip.title}
-                          </h4>
-                          <p className="text-sm sm:text-base text-yellow-300 font-semibold">
-                            {currentClip.artist}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  <video
+                    ref={videoClipRef}
+                    playsInline
+                    controls
+                    autoPlay
+                    muted={localMuted}
+                    poster={currentClip.coverUrl}
+                    onPlay={() => setIsClipPlaying(true)}
+                    onPause={() => setIsClipPlaying(false)}
+                    onEnded={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                    onError={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                    className="w-full h-full object-contain bg-black"
+                  />
 
                   {clipAutoplayBlocked && (
                     <button
                       type="button"
                       onClick={() => {
                         setLocalMuted(false);
-                        if (currentClip.mediaType === 'video' && videoClipRef.current) {
+                        if (videoClipRef.current) {
                           videoClipRef.current.muted = false;
                           videoClipRef.current.volume = localVolume;
                           videoClipRef.current.play().catch(() => {});
-                        } else if (clipAudioRef.current) {
-                          clipAudioRef.current.muted = false;
-                          clipAudioRef.current.volume = localVolume;
-                          clipAudioRef.current.play().catch(() => {});
                         }
                         setClipAutoplayBlocked(false);
                       }}
@@ -4253,8 +4185,15 @@ const HomePage: React.FC = () => {
                   )}
                 </>
               ) : (
-                <div className="text-sm text-gray-400 p-6 text-center">
-                  Nenhuma música disponível no momento. Clique em Atualizar Ranking.
+                <div className="text-sm text-gray-300 p-6 text-center space-y-3">
+                  <p>{clipStatusMessage || 'Nenhum clipe em vídeo disponível no momento.'}</p>
+                  <button
+                    type="button"
+                    onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                    className="px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 hover:bg-yellow-300 transition"
+                  >
+                    Buscar outro clipe
+                  </button>
                 </div>
               )}
             </div>
@@ -4309,11 +4248,10 @@ const HomePage: React.FC = () => {
                       className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold bg-white/10 hover:bg-white/20 text-white transition"
                     >
                       <SkipForward className="w-4 h-4" />
-                      <span>Próximo</span>
+                      <span>Próximo Clipe</span>
                     </button>
                   </div>
 
-                  {/* QR Code de doação abaixo dos botões */}
                   <div className="mt-4 pt-4 border-t border-white/10 flex flex-col items-center text-center">
                     <p className="text-xs font-extrabold uppercase tracking-wider text-yellow-300 mb-2">
                       Apoie a Rádio Jobs com R$ 10,00
@@ -4333,10 +4271,10 @@ const HomePage: React.FC = () => {
               ) : null}
 
               <div className="mt-5 pt-4 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-gray-300">
-                <span>{deezerTop20.length} músicas variadas no Top 20</span>
+                <span>Próximo Top 20 em {top20Countdown}s</span>
                 <button
                   type="button"
-                  onClick={() => loadDeezerTop20(true)}
+                  onClick={() => loadDeezerTop20(true, true)}
                   disabled={isRefreshingTop20}
                   className="inline-flex items-center gap-1 text-yellow-300 hover:underline font-bold disabled:opacity-50"
                 >
