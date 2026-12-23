@@ -140,8 +140,8 @@ const SECTION_DISPLAY_COUNT = 12;
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 
-// Faixa de audiência ao vivo (mínimo 2.865 e máximo em torno de 4.587)
-const MIN_LIVE_LISTENERS = 2865;
+// Faixa de audiência ao vivo (mínimo 100 e máximo em torno de 4.587)
+const MIN_LIVE_LISTENERS = 100;
 const MAX_LIVE_LISTENERS = 4587;
 const LISTENERS_UPDATE_INTERVAL_MS = 15 * 1000; // Atualiza a cada 15 segundos
 
@@ -762,7 +762,7 @@ const generateRandomLiveListeners = (): number => {
   );
 };
 
-// Simula variação realista de pessoas entrando e saindo a cada 15s (entre 2.865 e 4.587)
+// Simula variação realista de pessoas entrando e saindo a cada 15s (entre 100 e 4.587)
 const fluctuateListenersCount = (current: number): number => {
   const direction = Math.random() < 0.5 ? -1 : 1;
   // Oscilação entre 25 e 210 ouvintes por ciclo para parecer movimentação orgânica
@@ -1613,7 +1613,7 @@ const HomePage: React.FC = () => {
     [stationListenersMap, defaultGlobalListeners]
   );
 
-  // Oscila a contagem de ouvintes/espectadores a cada 15 segundos (entre 2.865 e 4.587)
+  // Oscila a contagem de ouvintes/espectadores a cada 15 segundos (entre 100 e 4.587)
   useEffect(() => {
     const interval = window.setInterval(() => {
       setDefaultGlobalListeners((prev) => fluctuateListenersCount(prev));
