@@ -4454,7 +4454,7 @@ const HomePage: React.FC = () => {
                     <span>
                       {clipPlaybackMode === 'search'
                         ? 'Reproduzindo seu clipe pesquisado — a troca automática está pausada.'
-                        : 'Clipes em vídeo de 30s da API do iTunes & Top 20 Deezer • Troca aleatória a cada 60 segundos.'}
+                        : 'Clipes em vídeo de 30s • Troca aleatória a cada 60 segundos.'}
                     </span>
                     {!showPlayerQrCode && (
                       <span className="inline-flex items-center gap-1 text-[10px] text-yellow-300 font-semibold">
