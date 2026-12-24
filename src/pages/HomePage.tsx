@@ -32,6 +32,8 @@ import {
   Film,
   Shuffle,
   Maximize2,
+  ListVideo,
+  Clock,
 } from 'lucide-react';
 import StationList from '../components/StationList';
 import { useRadio } from '../contexts/RadioContext';
@@ -137,6 +139,9 @@ const FALLBACK_RADIO_LOGO = 'https://radiojobs.com.br/marcajobs.jpeg';
 const DONATION_QR_IMAGE_URL = 'https://radiojobs.com.br/qr2.png';
 const SECTION_DISPLAY_COUNT = 12;
 
+const CLIP_AUTO_SWITCH_SECONDS = 60; // Troca aleatória de clipe após 60 segundos
+const QR_CODE_DELAY_SECONDS = 30 * 60; // Exibe o QR Code no player após 30 minutos (1800s)
+
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 
@@ -234,8 +239,8 @@ const stopSpeaking = () => {
   }
 };
 
-// Busca exclusivamente clipes em vídeo (musicVideo) via iTunes Search API
-const fetchItunesMusicVideos = async (term: string, limit = 8): Promise<MusicClipItem[]> => {
+// Busca exclusivamente clipes em vídeo (musicVideo) de 30s via iTunes Search API
+const fetchItunesMusicVideos = async (term: string, limit = 12): Promise<MusicClipItem[]> => {
   const countries = ['BR', 'US'];
   for (const country of countries) {
     try {
@@ -264,7 +269,7 @@ const fetchItunesMusicVideos = async (term: string, limit = 8): Promise<MusicCli
           ).replace('100x100bb', '600x600bb'),
           videoUrl: String(item.previewUrl),
           mediaType: 'video' as const,
-          sourceLabel: `Clipe Oficial (${country})`,
+          sourceLabel: `iTunes • 30s (${country})`,
         }));
 
       if (videos.length > 0) return videos;
@@ -895,6 +900,13 @@ const formatReactionCount = (count: number): string => {
   return String(count);
 };
 
+const formatMinutesSeconds = (totalSeconds: number): string => {
+  const safe = Math.max(0, totalSeconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+};
+
 const updateSocialMetaTags = (
   station?: ExtendedRadioStation | null,
   deezerTrack?: DeezerNowPlaying | null
@@ -1217,7 +1229,7 @@ const HomePage: React.FC = () => {
   const top20SeedRef = useRef<number>(Math.floor(Math.random() * 10000));
   const clipSearchSeqRef = useRef<number>(0);
 
-  // Referência para evitar que o refresh de 60s do Top 20 interrompa um clipe buscado
+  // Referência para evitar que o refresh automático interrompa um clipe buscado
   const clipPlaybackModeRef = useRef<'random' | 'search'>('random');
   const clipSmartSearchSeqRef = useRef<number>(0);
 
@@ -1242,7 +1254,9 @@ const HomePage: React.FC = () => {
   const [top20Countdown, setTop20Countdown] = useState<number>(60);
   const [playingPreviewId, setPlayingPreviewId] = useState<number | null>(null);
 
-  // Player de Clipes + Busca Inteligente isolada
+  // Player de Clipes + Playlist estilo YouTube
+  const [clipPlaylist, setClipPlaylist] = useState<MusicClipItem[]>([]);
+  const [loadingClipPlaylist, setLoadingClipPlaylist] = useState(true);
   const [currentClip, setCurrentClip] = useState<MusicClipItem | null>(null);
   const [currentTop20TrackId, setCurrentTop20TrackId] = useState<number | null>(null);
   const [clipPlaybackMode, setClipPlaybackMode] = useState<'random' | 'search'>('random');
@@ -1250,6 +1264,15 @@ const HomePage: React.FC = () => {
   const [isClipPlaying, setIsClipPlaying] = useState(false);
   const [clipAutoplayBlocked, setClipAutoplayBlocked] = useState(false);
   const [clipStatusMessage, setClipStatusMessage] = useState<string>('');
+
+  // Troca aleatória automática de clipe após 60 segundos
+  const [clipAutoRotateCountdown, setClipAutoRotateCountdown] = useState<number>(
+    CLIP_AUTO_SWITCH_SECONDS
+  );
+
+  // Exibição do QR Code no Player após 30 minutos (1800 segundos)
+  const [showPlayerQrCode, setShowPlayerQrCode] = useState<boolean>(false);
+  const [qrCodeSecondsLeft, setQrCodeSecondsLeft] = useState<number>(QR_CODE_DELAY_SECONDS);
 
   // Estados da Barra de Busca Inteligente de Videoclipes
   const [clipSearchQuery, setClipSearchQuery] = useState('');
@@ -1273,6 +1296,56 @@ const HomePage: React.FC = () => {
   const [defaultGlobalListeners, setDefaultGlobalListeners] = useState<number>(() =>
     generateRandomLiveListeners()
   );
+
+  // Temporizador para exibir o QR Code https://radiojobs.com.br/qr2.png após 30 minutos
+  useEffect(() => {
+    const qrInterval = window.setInterval(() => {
+      setQrCodeSecondsLeft((prev) => {
+        if (prev <= 1) {
+          setShowPlayerQrCode(true);
+          window.clearInterval(qrInterval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(qrInterval);
+  }, []);
+
+  // Carrega a playlist de clipes em vídeo (30s) da API do iTunes
+  const loadClipPlaylistFromItunes = useCallback(async () => {
+    setLoadingClipPlaylist(true);
+    try {
+      const selectedStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 6);
+      const responses = await Promise.all(
+        selectedStyles.map((st) => fetchItunesMusicVideos(st.query, 4))
+      );
+
+      const seen = new Set<string>();
+      const merged: MusicClipItem[] = [];
+      for (const list of responses) {
+        for (const item of list) {
+          if (!seen.has(item.id) && item.videoUrl) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+      }
+
+      if (merged.length > 0) {
+        setClipPlaylist(shuffleArray(merged).slice(0, 16));
+      }
+    } catch (err) {
+      console.warn('Erro ao montar playlist de clipes iTunes:', err);
+    } finally {
+      setLoadingClipPlaylist(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadClipPlaylistFromItunes();
+  }, [loadClipPlaylistFromItunes]);
 
   // Fecha o dropdown da busca inteligente ao clicar fora
   useEffect(() => {
@@ -1304,7 +1377,7 @@ const HomePage: React.FC = () => {
 
     const debounceId = window.setTimeout(async () => {
       try {
-        const results = await fetchItunesMusicVideos(term, 10);
+        const results = await fetchItunesMusicVideos(term, 12);
         if (seq !== clipSmartSearchSeqRef.current) return;
         setClipSearchResults(results);
         if (results.length === 0) {
@@ -1323,26 +1396,20 @@ const HomePage: React.FC = () => {
     return () => window.clearTimeout(debounceId);
   }, [clipSearchQuery]);
 
-  // Reproduz um videoclipe vindo da busca inteligente sem interferir nos clipes aleatórios
-  const playSearchedClipInPlayer = useCallback(
-    (clip: MusicClipItem, shouldScroll = false) => {
-      ++clipSearchSeqRef.current; // cancela buscas aleatórias em andamento
-      clipPlaybackModeRef.current = 'search';
-      setClipPlaybackMode('search');
-      setCurrentTop20TrackId(null);
+  // Função auxiliar para tocar diretamente um objeto MusicClipItem no <video>
+  const startClipObjectInPlayer = useCallback(
+    (clipToPlay: MusicClipItem, mode: 'random' | 'search', shouldScroll = false) => {
+      ++clipSearchSeqRef.current;
+      clipPlaybackModeRef.current = mode;
+      setClipPlaybackMode(mode);
       setClipStatusMessage('');
       setClipAutoplayBlocked(false);
-      setShowClipSearchDropdown(false);
+      setClipAutoRotateCountdown(CLIP_AUTO_SWITCH_SECONDS);
 
       if (previewAudioRef.current && !previewAudioRef.current.paused) {
         previewAudioRef.current.pause();
         setPlayingPreviewId(null);
       }
-
-      const clipToPlay: MusicClipItem = {
-        ...clip,
-        sourceLabel: 'Busca Inteligente',
-      };
 
       setLoadingClip(false);
       setCurrentClip(clipToPlay);
@@ -1382,6 +1449,20 @@ const HomePage: React.FC = () => {
     [localMuted, localVolume]
   );
 
+  // Reproduz um videoclipe vindo da busca inteligente sem interferir nos clipes aleatórios
+  const playSearchedClipInPlayer = useCallback(
+    (clip: MusicClipItem, shouldScroll = false) => {
+      setCurrentTop20TrackId(null);
+      setShowClipSearchDropdown(false);
+      startClipObjectInPlayer(
+        { ...clip, sourceLabel: 'Busca Inteligente • 30s' },
+        'search',
+        shouldScroll
+      );
+    },
+    [startClipObjectInPlayer]
+  );
+
   // Submissão manual da busca (Enter ou botão Buscar)
   const handleClipSearchSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1399,7 +1480,7 @@ const HomePage: React.FC = () => {
       setIsSearchingClips(true);
       setClipSearchError('');
       try {
-        const results = await fetchItunesMusicVideos(term, 10);
+        const results = await fetchItunesMusicVideos(term, 12);
         if (seq !== clipSmartSearchSeqRef.current) return;
         setClipSearchResults(results);
         if (results.length > 0) {
@@ -1416,7 +1497,7 @@ const HomePage: React.FC = () => {
     [clipSearchQuery, clipSearchResults, playSearchedClipInPlayer]
   );
 
-  // Busca exclusivamente um clipe em vídeo (imagem + vídeo) para uma música do Top 20
+  // Busca exclusivamente um clipe em vídeo (30s iTunes) para uma música do Top 20
   const playTop20TrackInClipPlayer = useCallback(
     async (
       track: DeezerChartTrack,
@@ -1425,6 +1506,7 @@ const HomePage: React.FC = () => {
     ) => {
       clipPlaybackModeRef.current = 'random';
       setClipPlaybackMode('random');
+      setClipAutoRotateCountdown(CLIP_AUTO_SWITCH_SECONDS);
       const searchSeq = ++clipSearchSeqRef.current;
 
       if (previewAudioRef.current && !previewAudioRef.current.paused) {
@@ -1448,7 +1530,7 @@ const HomePage: React.FC = () => {
         let matchedClip: MusicClipItem | null = null;
         let matchedTrackId: number | null = null;
 
-        for (const candidate of candidates.slice(0, 8)) {
+        for (const candidate of candidates.slice(0, 6)) {
           if (searchSeq !== clipSearchSeqRef.current) return;
           const query = `${candidate.artist} ${candidate.title}`.trim();
           const found = await fetchItunesMusicVideos(query, 4);
@@ -1458,15 +1540,22 @@ const HomePage: React.FC = () => {
               genre: candidate.genre || found[0].genre,
               coverUrl: candidate.coverUrl || found[0].coverUrl,
               mediaType: 'video',
-              sourceLabel: 'Clipe Oficial • Top 20',
+              sourceLabel: 'Clipe iTunes • 30s',
             };
             matchedTrackId = candidate.id;
             break;
           }
         }
 
+        if (!matchedClip && clipPlaylist.length > 0) {
+          const randomFromPlaylist =
+            clipPlaylist[Math.floor(Math.random() * clipPlaylist.length)];
+          matchedClip = randomFromPlaylist;
+          matchedTrackId = null;
+        }
+
         if (!matchedClip) {
-          const randomStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 5);
+          const randomStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 4);
           for (const st of randomStyles) {
             if (searchSeq !== clipSearchSeqRef.current) return;
             const found = await fetchItunesMusicVideos(st.query, 5);
@@ -1493,6 +1582,12 @@ const HomePage: React.FC = () => {
           setClipStatusMessage('Nenhum clipe em vídeo encontrado agora. Clique em Sortear.');
           return;
         }
+
+        // Adiciona o clipe encontrado ao topo da playlist se ainda não estiver nela
+        setClipPlaylist((prev) => {
+          if (prev.some((c) => c.id === matchedClip!.id)) return prev;
+          return [matchedClip!, ...prev].slice(0, 20);
+        });
 
         setCurrentTop20TrackId(matchedTrackId);
         setCurrentClip(matchedClip);
@@ -1534,8 +1629,34 @@ const HomePage: React.FC = () => {
         videoContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     },
-    [localMuted, localVolume]
+    [clipPlaylist, localMuted, localVolume]
   );
+
+  // Sorteia um clipe aleatório da playlist ou do Top 20
+  const playRandomClipFromPlaylist = useCallback(() => {
+    if (clipPlaylist.length > 0) {
+      let candidates = clipPlaylist.filter((c) => c.id !== currentClip?.id);
+      if (candidates.length === 0) candidates = clipPlaylist;
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      setCurrentTop20TrackId(null);
+      startClipObjectInPlayer(chosen, 'random', false);
+      return;
+    }
+
+    if (deezerTop20.length > 0) {
+      let candidates = deezerTop20.filter((t) => t.id !== currentTop20TrackId);
+      if (candidates.length === 0) candidates = deezerTop20;
+      const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+      playTop20TrackInClipPlayer(chosen, candidates, false);
+    }
+  }, [
+    clipPlaylist,
+    currentClip?.id,
+    deezerTop20,
+    currentTop20TrackId,
+    startClipObjectInPlayer,
+    playTop20TrackInClipPlayer,
+  ]);
 
   // Sorteia uma música aleatória da lista atual do Top 20 e toca somente se houver clipe em vídeo
   const playRandomTrackFromTop20 = useCallback(
@@ -1553,21 +1674,37 @@ const HomePage: React.FC = () => {
 
   // Avança para o próximo clipe respeitando o modo atual (busca ou aleatório)
   const handleNextClip = useCallback(() => {
+    setClipAutoRotateCountdown(CLIP_AUTO_SWITCH_SECONDS);
     if (clipPlaybackModeRef.current === 'search' && clipSearchResults.length > 0) {
       const currentIdx = clipSearchResults.findIndex((c) => c.id === currentClip?.id);
       const nextIdx = (currentIdx + 1) % clipSearchResults.length;
       playSearchedClipInPlayer(clipSearchResults[nextIdx], false);
       return;
     }
-    playRandomTrackFromTop20(deezerTop20, currentTop20TrackId);
+    playRandomClipFromPlaylist();
   }, [
     clipSearchResults,
     currentClip?.id,
-    deezerTop20,
-    currentTop20TrackId,
     playSearchedClipInPlayer,
-    playRandomTrackFromTop20,
+    playRandomClipFromPlaylist,
   ]);
+
+  // Troca o clipe aleatoriamente após 60 segundos no Player de Clipes
+  useEffect(() => {
+    const rotateInterval = window.setInterval(() => {
+      if (clipPlaybackModeRef.current !== 'random') return;
+
+      setClipAutoRotateCountdown((prev) => {
+        if (prev <= 1) {
+          playRandomClipFromPlaylist();
+          return CLIP_AUTO_SWITCH_SECONDS;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(rotateInterval);
+  }, [playRandomClipFromPlaylist]);
 
   const handleToggleClipPlay = useCallback(() => {
     if (!currentClip || !videoClipRef.current) return;
@@ -1656,8 +1793,8 @@ const HomePage: React.FC = () => {
             // Ignora erro de quota
           }
 
-          // Só sorteia clipe aleatório se NÃO estiver tocando um clipe da busca inteligente
-          if (clipPlaybackModeRef.current === 'random') {
+          // Na primeira carga, inicia automaticamente um clipe aleatório se ainda não houver um tocando
+          if (!currentClip && clipPlaybackModeRef.current === 'random') {
             playRandomTrackFromTop20(tracks);
           }
         }
@@ -1668,7 +1805,7 @@ const HomePage: React.FC = () => {
         setIsRefreshingTop20(false);
       }
     },
-    [playRandomTrackFromTop20]
+    [currentClip, playRandomTrackFromTop20]
   );
 
   useEffect(() => {
@@ -3254,6 +3391,12 @@ const HomePage: React.FC = () => {
   const activeStatusArtwork =
     activeDeezerTrack?.coverUrl || activeStation?.favicon || RADIOJOBS_BRAND_LOGO;
 
+  // Lista exibida na playlist estilo YouTube (prioriza resultados de busca se estiver em modo busca)
+  const displayedPlaylist =
+    clipPlaybackMode === 'search' && clipSearchResults.length > 0
+      ? clipSearchResults
+      : clipPlaylist;
+
   return (
     <div className="flex flex-col pb-28">
       {/* POP-UP DE COMPARTILHAMENTO REAL */}
@@ -4264,13 +4407,14 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* PLAYER DE CLIPES RÁDIO JOBS + BARRA DE BUSCA INTELIGENTE ISOLADA */}
+      {/* PLAYER DE CLIPES RÁDIO JOBS — ESTILO YOUTUBE COM PLAYLIST, TROCA ALEATÓRIA 60s E QR CODE APÓS 30 MIN */}
       <section ref={videoContainerRef} className="w-full max-w-[1515px] mx-auto px-4 mb-12">
-        <div className="rounded-3xl bg-gradient-to-br from-gray-950 via-green-950 to-slate-950 text-white border-2 border-yellow-400/90 shadow-2xl overflow-hidden">
-          <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-col gap-4">
+        <div className="rounded-3xl bg-[#0f0f0f] text-white border-2 border-yellow-400/90 shadow-2xl overflow-hidden">
+          {/* CABEÇALHO + BUSCA INTELIGENTE */}
+          <div className="px-4 sm:px-6 py-4 bg-gradient-to-r from-gray-950 via-green-950 to-slate-950 border-b border-white/10 flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-yellow-400 text-gray-950 flex items-center justify-center shadow-md flex-shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shadow-md flex-shrink-0">
                   <Film className="w-5 h-5" />
                 </div>
                 <div>
@@ -4288,12 +4432,12 @@ const HomePage: React.FC = () => {
                       {clipPlaybackMode === 'search' ? (
                         <>
                           <Search className="w-3 h-3" />
-                          Modo Busca Inteligente
+                          Busca Inteligente
                         </>
                       ) : (
                         <>
                           <Shuffle className="w-3 h-3" />
-                          Só Clipes em Vídeo • Top 20
+                          Troca aleatória em {clipAutoRotateCountdown}s
                         </>
                       )}
                     </span>
@@ -4303,13 +4447,21 @@ const HomePage: React.FC = () => {
                         <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
                       </span>
                       <Users className="w-3 h-3 text-red-300" />
-                      <span>{globalLiveListenersFormatted} ouvintes assistindo</span>
+                      <span>{globalLiveListenersFormatted} assistindo</span>
                     </span>
                   </div>
-                  <p className="text-xs text-green-200">
-                    {clipPlaybackMode === 'search'
-                      ? 'Reproduzindo seu clipe pesquisado — os clipes aleatórios do Top 20 não vão interromper.'
-                      : `Exibe exclusivamente clipes com imagem/vídeo selecionados do Top 20 (${TOP20_STYLE_QUERIES.length}+ estilos)`}
+                  <p className="text-xs text-green-200 flex items-center gap-2 flex-wrap mt-0.5">
+                    <span>
+                      {clipPlaybackMode === 'search'
+                        ? 'Reproduzindo seu clipe pesquisado — a troca automática está pausada.'
+                        : 'Clipes em vídeo de 30s da API do iTunes & Top 20 Deezer • Troca aleatória a cada 60 segundos.'}
+                    </span>
+                    {!showPlayerQrCode && (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-yellow-300 font-semibold">
+                        <Clock className="w-3 h-3" />
+                        QR Code em {formatMinutesSeconds(qrCodeSecondsLeft)}
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -4317,15 +4469,15 @@ const HomePage: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-                  disabled={loadingClip || deezerTop20.length === 0}
+                  onClick={playRandomClipFromPlaylist}
+                  disabled={loadingClip}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 hover:bg-yellow-300 text-gray-950 shadow-md transition active:scale-95 disabled:opacity-50"
                 >
                   <Shuffle className="w-3.5 h-3.5" />
                   <span>
                     {clipPlaybackMode === 'search'
                       ? 'Voltar aos Aleatórios'
-                      : 'Sortear Clipe do Top 20'}
+                      : 'Trocar Agora'}
                   </span>
                 </button>
 
@@ -4362,7 +4514,7 @@ const HomePage: React.FC = () => {
                       setClipSearchQuery(e.target.value);
                       setShowClipSearchDropdown(true);
                     }}
-                    placeholder="Busca inteligente de videoclipes (ex: Gusttavo Lima, Queen, Coldplay, Anitta)..."
+                    placeholder="Buscar videoclipe de 30s (ex: Gusttavo Lima, Queen, Coldplay, Anitta)..."
                     className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white/10 border border-white/20 text-sm text-white placeholder:text-gray-300 focus:outline-none focus:border-yellow-400 focus:bg-white/15 transition"
                   />
                   {clipSearchQuery && (
@@ -4402,7 +4554,7 @@ const HomePage: React.FC = () => {
                   {isSearchingClips ? (
                     <div className="p-4 flex items-center justify-center gap-2 text-xs text-yellow-300 font-semibold">
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Buscando videoclipes...</span>
+                      <span>Buscando videoclipes de 30s...</span>
                     </div>
                   ) : clipSearchResults.length > 0 ? (
                     <div className="divide-y divide-white/10">
@@ -4425,7 +4577,7 @@ const HomePage: React.FC = () => {
                               onError={(e) => {
                                 (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
                               }}
-                              className="w-11 h-11 rounded-lg object-cover border border-white/20 flex-shrink-0"
+                              className="w-14 h-9 rounded-md object-cover border border-white/20 flex-shrink-0"
                             />
                             <div className="flex-1 min-w-0">
                               <p className="text-xs sm:text-sm font-bold text-white truncate">
@@ -4453,94 +4605,126 @@ const HomePage: React.FC = () => {
             </div>
           </div>
 
+          {/* CORPO ESTILO YOUTUBE: VÍDEO PRINCIPAL (ESQUERDA) + PLAYLIST ROLÁVEL (DIREITA) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-0">
-            <div className="lg:col-span-8 relative bg-black aspect-video flex items-center justify-center overflow-hidden">
-              {loadingClip ? (
-                <div className="flex flex-col items-center gap-2 text-green-300">
-                  <Loader2 className="w-8 h-8 animate-spin" />
-                  <span className="text-xs font-bold">
-                    Selecionando clipe em vídeo do Top 20...
-                  </span>
-                </div>
-              ) : currentClip ? (
-                <>
-                  <video
-                    ref={videoClipRef}
-                    playsInline
-                    controls
-                    autoPlay
-                    muted={localMuted}
-                    poster={currentClip.coverUrl}
-                    onPlay={() => setIsClipPlaying(true)}
-                    onPause={() => setIsClipPlaying(false)}
-                    onEnded={handleNextClip}
-                    onError={handleNextClip}
-                    className="w-full h-full object-contain bg-black"
-                  />
-
-                  {clipAutoplayBlocked && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLocalMuted(false);
-                        if (videoClipRef.current) {
-                          videoClipRef.current.muted = false;
-                          videoClipRef.current.volume = localVolume;
+            {/* COLUNA PRINCIPAL DO VÍDEO */}
+            <div className="lg:col-span-8 flex flex-col bg-[#0f0f0f]">
+              <div className="relative bg-black aspect-video flex items-center justify-center overflow-hidden">
+                {loadingClip ? (
+                  <div className="flex flex-col items-center gap-2 text-green-300">
+                    <Loader2 className="w-8 h-8 animate-spin" />
+                    <span className="text-xs font-bold">
+                      Carregando clipe em vídeo (30s)...
+                    </span>
+                  </div>
+                ) : currentClip ? (
+                  <>
+                    <video
+                      ref={videoClipRef}
+                      playsInline
+                      controls
+                      autoPlay
+                      muted={localMuted}
+                      poster={currentClip.coverUrl}
+                      onPlay={() => setIsClipPlaying(true)}
+                      onPause={() => setIsClipPlaying(false)}
+                      onEnded={() => {
+                        // Continua na tela ou avança se desejar; a troca aleatória garantida ocorre a cada 60s
+                        if (videoClipRef.current && clipPlaybackModeRef.current === 'random') {
+                          videoClipRef.current.currentTime = 0;
                           videoClipRef.current.play().catch(() => {});
                         }
-                        setClipAutoplayBlocked(false);
                       }}
-                      className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 shadow-lg hover:bg-yellow-300 transition z-20"
-                    >
-                      <Volume2 className="w-3.5 h-3.5" />
-                      Ativar som do clipe
-                    </button>
-                  )}
-                </>
-              ) : (
-                <div className="text-sm text-gray-300 p-6 text-center space-y-3">
-                  <p>{clipStatusMessage || 'Nenhum clipe em vídeo disponível no momento.'}</p>
-                  <button
-                    type="button"
-                    onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-                    className="px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 hover:bg-yellow-300 transition"
-                  >
-                    Buscar outro clipe
-                  </button>
-                </div>
-              )}
-            </div>
+                      onError={handleNextClip}
+                      className="w-full h-full object-contain bg-black"
+                    />
 
-            <div className="lg:col-span-4 p-5 sm:p-6 flex flex-col justify-between bg-gray-950/70 border-t lg:border-t-0 lg:border-l border-white/10">
-              {currentClip ? (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-3.5">
+                    {clipAutoplayBlocked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalMuted(false);
+                          if (videoClipRef.current) {
+                            videoClipRef.current.muted = false;
+                            videoClipRef.current.volume = localVolume;
+                            videoClipRef.current.play().catch(() => {});
+                          }
+                          setClipAutoplayBlocked(false);
+                        }}
+                        className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 shadow-lg hover:bg-yellow-300 transition z-20"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        Ativar som do clipe
+                      </button>
+                    )}
+
+                    {/* QR CODE https://radiojobs.com.br/qr2.png — APARECE SOMENTE APÓS 30 MINUTOS */}
+                    {showPlayerQrCode && (
+                      <div className="absolute bottom-14 right-3 z-30 bg-white/95 text-gray-950 p-2 rounded-2xl border-2 border-yellow-400 shadow-2xl flex flex-col items-center animate-fade-in">
+                        <button
+                          type="button"
+                          onClick={() => setShowPlayerQrCode(false)}
+                          aria-label="Fechar QR Code"
+                          className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-red-600 text-white flex items-center justify-center shadow hover:bg-red-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                        <img
+                          src={DONATION_QR_IMAGE_URL}
+                          alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
+                          className="w-24 h-24 sm:w-28 sm:h-28 object-contain rounded-lg"
+                        />
+                        <span className="text-[10px] font-black text-green-800 mt-1 text-center leading-tight">
+                          Apoie com R$ 10,00
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-sm text-gray-300 p-6 text-center space-y-3">
+                    <p>{clipStatusMessage || 'Nenhum clipe em vídeo disponível no momento.'}</p>
+                    <button
+                      type="button"
+                      onClick={playRandomClipFromPlaylist}
+                      className="px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 text-gray-950 hover:bg-yellow-300 transition"
+                    >
+                      Buscar outro clipe
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* INFORMAÇÕES E CONTROLES ABAIXO DO VÍDEO (ESTILO YOUTUBE) */}
+              {currentClip && (
+                <div className="p-4 sm:p-5 border-t border-white/10 bg-[#141414] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
                     <img
                       src={currentClip.coverUrl || FALLBACK_RADIO_LOGO}
                       alt={`${currentClip.artist} - ${currentClip.title}`}
                       onError={(e) => {
                         (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
                       }}
-                      className="w-16 h-16 rounded-2xl object-cover border border-yellow-400/70 flex-shrink-0"
+                      className="w-12 h-12 rounded-full object-cover border-2 border-yellow-400 flex-shrink-0"
                     />
                     <div className="min-w-0">
-                      <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-green-500/20 text-green-300 border border-green-400/40">
-                        {currentClip.genre} • {currentClip.sourceLabel}
-                      </span>
-                      <h4 className="text-base sm:text-lg font-extrabold text-white truncate mt-1">
+                      <h4 className="text-base sm:text-lg font-extrabold text-white truncate">
                         {currentClip.title}
                       </h4>
-                      <p className="text-xs sm:text-sm text-yellow-300 font-semibold truncate">
-                        {currentClip.artist}
-                      </p>
+                      <div className="flex items-center gap-2 flex-wrap text-xs text-gray-300">
+                        <span className="text-yellow-300 font-bold">{currentClip.artist}</span>
+                        <span>•</span>
+                        <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold uppercase text-green-300">
+                          {currentClip.genre} • {currentClip.sourceLabel}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 flex-wrap pt-2">
+                  <div className="flex items-center gap-2 flex-shrink-0">
                     <button
                       type="button"
                       onClick={handleToggleClipPlay}
-                      className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold bg-green-600 hover:bg-green-500 text-white transition active:scale-95"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-xs sm:text-sm font-extrabold bg-green-600 hover:bg-green-500 text-white transition active:scale-95"
                     >
                       {isClipPlaying ? (
                         <>
@@ -4558,43 +4742,154 @@ const HomePage: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleNextClip}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold bg-white/10 hover:bg-white/20 text-white transition"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-xs sm:text-sm font-bold bg-white/10 hover:bg-white/20 text-white transition"
                     >
                       <SkipForward className="w-4 h-4" />
-                      <span>Próximo Clipe</span>
+                      <span>Próximo</span>
                     </button>
                   </div>
+                </div>
+              )}
 
-                  <div className="mt-4 pt-4 border-t border-white/10 flex flex-col items-center text-center">
-                    <p className="text-xs font-extrabold uppercase tracking-wider text-yellow-300 mb-2">
-                      Apoie a Rádio Jobs com R$ 10,00
-                    </p>
-                    <div className="p-2 bg-white rounded-2xl border-2 border-dashed border-yellow-400 shadow-lg">
-                      <img
-                        src={DONATION_QR_IMAGE_URL}
-                        alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
-                        className="w-36 h-36 sm:w-40 sm:h-40 object-contain rounded-xl"
-                      />
-                    </div>
-                    <p className="text-[11px] text-green-200 mt-2">
-                      Escaneie o QR Code para manter a rádio no ar 24h
+              {/* Barra de progresso da troca aleatória de 60s */}
+              {clipPlaybackMode === 'random' && (
+                <div className="h-1 w-full bg-white/10">
+                  <div
+                    className="h-full bg-yellow-400 transition-all duration-1000 linear"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        ((CLIP_AUTO_SWITCH_SECONDS - clipAutoRotateCountdown) /
+                          CLIP_AUTO_SWITCH_SECONDS) *
+                          100
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* COLUNA DIREITA: PLAYLIST ESTILO YOUTUBE */}
+            <div className="lg:col-span-4 flex flex-col bg-[#121212] border-t lg:border-t-0 lg:border-l border-white/10 max-h-[540px] lg:max-h-[560px]">
+              <div className="px-4 py-3 border-b border-white/10 bg-[#181818] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ListVideo className="w-5 h-5 text-yellow-400 flex-shrink-0" />
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-extrabold text-white truncate">
+                      {clipPlaybackMode === 'search'
+                        ? 'Resultados da Busca'
+                        : 'Playlist de Clipes (30s)'}
+                    </h4>
+                    <p className="text-[11px] text-gray-400 truncate">
+                      {displayedPlaylist.length} clipes • Troca aleatória em {clipAutoRotateCountdown}s
                     </p>
                   </div>
                 </div>
-              ) : null}
 
-              <div className="mt-5 pt-4 border-t border-white/10 flex items-center justify-between gap-2 text-xs text-gray-300">
-                <span>Próximo Top 20 em {top20Countdown}s</span>
                 <button
                   type="button"
-                  onClick={() => loadDeezerTop20(true, true)}
-                  disabled={isRefreshingTop20}
-                  className="inline-flex items-center gap-1 text-yellow-300 hover:underline font-bold disabled:opacity-50"
+                  onClick={loadClipPlaylistFromItunes}
+                  disabled={loadingClipPlaylist}
+                  title="Atualizar playlist de clipes"
+                  className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-yellow-300 transition disabled:opacity-50"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingTop20 ? 'animate-spin' : ''}`} />
-                  Trocar músicas
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingClipPlaylist ? 'animate-spin' : ''}`} />
                 </button>
               </div>
+
+              {/* Lista rolável de clipes */}
+              <div className="flex-1 overflow-y-auto divide-y divide-white/5">
+                {loadingClipPlaylist && displayedPlaylist.length === 0 ? (
+                  <div className="p-6 flex flex-col items-center justify-center gap-2 text-xs text-gray-400">
+                    <Loader2 className="w-5 h-5 animate-spin text-yellow-400" />
+                    <span>Montando playlist do iTunes...</span>
+                  </div>
+                ) : displayedPlaylist.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-gray-400">
+                    Nenhum clipe na playlist ainda.
+                  </div>
+                ) : (
+                  displayedPlaylist.map((clip, idx) => {
+                    const isActive = currentClip?.id === clip.id;
+                    return (
+                      <button
+                        key={clip.id}
+                        type="button"
+                        onClick={() => {
+                          setCurrentTop20TrackId(null);
+                          startClipObjectInPlayer(
+                            clip,
+                            clipPlaybackMode === 'search' ? 'search' : 'random',
+                            false
+                          );
+                        }}
+                        className={`w-full px-3 py-2.5 flex items-center gap-3 text-left transition ${
+                          isActive
+                            ? 'bg-yellow-400/15 border-l-4 border-yellow-400'
+                            : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="text-[11px] font-bold text-gray-500 w-4 text-center flex-shrink-0">
+                          {isActive ? (
+                            <Play className="w-3.5 h-3.5 text-yellow-400 fill-yellow-400 mx-auto" />
+                          ) : (
+                            idx + 1
+                          )}
+                        </span>
+
+                        <div className="relative w-24 h-14 rounded-lg overflow-hidden bg-black flex-shrink-0 border border-white/10">
+                          <img
+                            src={clip.coverUrl || FALLBACK_RADIO_LOGO}
+                            alt={`${clip.artist} - ${clip.title}`}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-[9px] font-bold text-white">
+                            0:30
+                          </span>
+                        </div>
+
+                        <div className="flex-1 min-w-0">
+                          <p
+                            className={`text-xs font-bold line-clamp-2 leading-snug ${
+                              isActive ? 'text-yellow-300' : 'text-white'
+                            }`}
+                          >
+                            {clip.title}
+                          </p>
+                          <p className="text-[11px] text-gray-400 truncate mt-0.5">
+                            {clip.artist}
+                          </p>
+                          <span className="inline-block text-[9px] uppercase font-bold text-green-400 mt-0.5">
+                            {clip.genre}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Bloco do QR Code no rodapé da playlist (só aparece após 30 minutos) */}
+              {showPlayerQrCode && (
+                <div className="p-3 bg-gradient-to-r from-green-950 to-gray-950 border-t border-yellow-400/50 flex items-center gap-3">
+                  <img
+                    src={DONATION_QR_IMAGE_URL}
+                    alt="QR Code para doação de R$ 10,00 na Rádio Jobs"
+                    className="w-16 h-16 rounded-lg bg-white p-1 object-contain flex-shrink-0 border border-yellow-400"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-yellow-300">
+                      Apoie a Rádio Jobs!
+                    </p>
+                    <p className="text-[11px] text-green-100 leading-tight mt-0.5">
+                      Doe R$ 10,00 escaneando o QR Code para manter a rádio no ar 24h.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -5071,94 +5366,125 @@ const HomePage: React.FC = () => {
 
                   <span className="inline-flex items-center gap-1 text-xs text-gray-300 truncate">
                     <MapPin className="w-3 h-3 text-yellow-400 flex-shrink-0" />
-                    {formatStationLocation(activeStation || localActiveStation)}
+                    <span className="truncate">{formatStationLocation(localActiveStation)}</span>
                   </span>
                 </div>
-
-                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                  <h4 className="text-sm md:text-base font-bold truncate text-white">
-                    {localActiveStation.name.trim()}
-                  </h4>
-                  {activeHomepageUrl && (
-                    <a
-                      href={activeHomepageUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-yellow-300 hover:text-yellow-200 hover:underline"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      <span>{formatDisplayDomain(activeHomepageUrl)}</span>
-                    </a>
-                  )}
-                </div>
-
-                {(() => {
-                  const localTrack =
-                    deezerTracksMap[
-                      localActiveStation.stationuuid || localActiveStation.name.trim().toLowerCase()
-                    ];
-                  if (!localTrack) return null;
-                  return (
-                    <p className="text-xs text-yellow-300 font-semibold truncate flex items-center gap-1 mt-0.5">
-                      <Music className="w-3 h-3 text-yellow-400 flex-shrink-0" />
-                      <span className="truncate">
-                        {localTrack.artist} - {localTrack.title}
-                      </span>
-                    </p>
-                  );
-                })()}
+                <p className="text-sm sm:text-base font-bold truncate text-white">
+                  {localActiveStation.name.trim()}
+                </p>
+                {deezerTracksMap[
+                  localActiveStation.stationuuid || localActiveStation.name.trim().toLowerCase()
+                ] && (
+                  <p className="text-[11px] font-semibold text-yellow-300 truncate">
+                    ♪{' '}
+                    {
+                      deezerTracksMap[
+                        localActiveStation.stationuuid || localActiveStation.name.trim().toLowerCase()
+                      ].artist
+                    }{' '}
+                    —{' '}
+                    {
+                      deezerTracksMap[
+                        localActiveStation.stationuuid || localActiveStation.name.trim().toLowerCase()
+                      ].title
+                    }
+                  </p>
+                )}
+                {normalizeHomepageUrl(localActiveStation.homepage) && (
+                  <a
+                    href={normalizeHomepageUrl(localActiveStation.homepage)!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:text-sky-300 hover:underline mt-0.5"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>{formatDisplayDomain(localActiveStation.homepage)}</span>
+                  </a>
+                )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              {renderLikeDislikeButtons(localActiveStation, 'card')}
-
-              <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-3 flex-wrap">
+              <div className="hidden lg:flex items-center gap-1.5 pr-3 border-r border-gray-700">
                 <button
                   type="button"
-                  onClick={(e) => handleShareStation('whatsapp', activeStation || localActiveStation, e)}
+                  onClick={(e) => handleShareStation('whatsapp', localActiveStation, e)}
+                  className="w-7 h-7 rounded-full bg-[#25D366] text-white flex items-center justify-center hover:opacity-90"
                   title="Compartilhar no WhatsApp"
-                  className="w-8 h-8 rounded-full bg-[#25D366] text-white hover:opacity-90 flex items-center justify-center transition"
                 >
                   {SocialIcons.whatsapp}
                 </button>
                 <button
                   type="button"
-                  onClick={(e) => handleShareStation('facebook', activeStation || localActiveStation, e)}
+                  onClick={(e) => handleShareStation('facebook', localActiveStation, e)}
+                  className="w-7 h-7 rounded-full bg-[#1877F2] text-white flex items-center justify-center hover:opacity-90"
                   title="Compartilhar no Facebook"
-                  className="w-8 h-8 rounded-full bg-[#1877F2] text-white hover:opacity-90 flex items-center justify-center transition"
                 >
                   {SocialIcons.facebook}
                 </button>
                 <button
                   type="button"
-                  onClick={(e) => handleShareStation('x', activeStation || localActiveStation, e)}
+                  onClick={(e) => handleShareStation('x', localActiveStation, e)}
+                  className="w-7 h-7 rounded-full bg-black border border-gray-600 text-white flex items-center justify-center hover:opacity-90"
                   title="Compartilhar no X"
-                  className="w-8 h-8 rounded-full bg-black border border-gray-700 text-white hover:opacity-85 flex items-center justify-center transition"
                 >
                   {SocialIcons.x}
                 </button>
                 <button
                   type="button"
-                  onClick={(e) => handleShareStation('linkedin', activeStation || localActiveStation, e)}
+                  onClick={(e) => handleShareStation('linkedin', localActiveStation, e)}
+                  className="w-7 h-7 rounded-full bg-[#0A66C2] text-white flex items-center justify-center hover:opacity-90"
                   title="Compartilhar no LinkedIn"
-                  className="w-8 h-8 rounded-full bg-[#0A66C2] text-white hover:opacity-90 flex items-center justify-center transition"
                 >
                   {SocialIcons.linkedin}
                 </button>
                 <button
                   type="button"
-                  onClick={(e) => handleShareStation('instagram', activeStation || localActiveStation, e)}
+                  onClick={(e) => handleShareStation('instagram', localActiveStation, e)}
+                  className="w-7 h-7 rounded-full bg-gradient-to-tr from-amber-500 via-pink-600 to-purple-600 text-white flex items-center justify-center hover:opacity-90"
                   title="Compartilhar no Instagram"
-                  className="w-8 h-8 rounded-full bg-gradient-to-tr from-amber-500 via-pink-600 to-purple-600 text-white hover:opacity-90 flex items-center justify-center transition"
                 >
                   {SocialIcons.instagram}
                 </button>
               </div>
-            </div>
 
-            <div className="flex items-center gap-3 md:gap-5">
-              <div className="hidden sm:flex items-center gap-2">
+              <div className="hidden sm:flex items-center gap-1.5 pr-3 border-r border-gray-700">
+                {(() => {
+                  const reaction = getStationReaction(localActiveStation.stationuuid);
+                  const isLiked = reaction.userReaction === 'like';
+                  const isDisliked = reaction.userReaction === 'dislike';
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleReaction(localActiveStation.stationuuid, 'like', e)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition ${
+                          isLiked
+                            ? 'bg-green-600 text-white'
+                            : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
+                        }`}
+                      >
+                        <ThumbsUp className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
+                        <span>{formatReactionCount(reaction.likes)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleReaction(localActiveStation.stationuuid, 'dislike', e)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition ${
+                          isDisliked
+                            ? 'bg-red-600 text-white'
+                            : 'bg-gray-800 text-gray-300 hover:bg-gray-700'
+                        }`}
+                      >
+                        <ThumbsDown className={`w-3.5 h-3.5 ${isDisliked ? 'fill-current' : ''}`} />
+                        <span>{formatReactionCount(reaction.dislikes)}</span>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <div className="hidden md:flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setLocalMuted(!localMuted)}
@@ -5185,14 +5511,14 @@ const HomePage: React.FC = () => {
                 type="button"
                 onClick={() => playWithLocalPlayer(localActiveStation)}
                 className="w-11 h-11 rounded-full bg-green-600 hover:bg-green-500 text-white flex items-center justify-center shadow-lg transition active:scale-95"
-                aria-label={localIsPlaying ? 'Pausar rádio' : 'Tocar rádio'}
+                aria-label={localIsPlaying ? 'Pausar' : 'Tocar'}
               >
                 {localIsBuffering ? (
                   <Loader2 className="w-5 h-5 animate-spin" />
                 ) : localIsPlaying ? (
-                  <Pause className="w-5 h-5 fill-white" />
+                  <Pause className="w-5 h-5 fill-current" />
                 ) : (
-                  <Play className="w-5 h-5 fill-white ml-0.5" />
+                  <Play className="w-5 h-5 fill-current ml-0.5" />
                 )}
               </button>
 
@@ -5200,8 +5526,8 @@ const HomePage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (audioRef.current) audioRef.current.pause();
-                  setLocalActiveStation(null);
                   setLocalIsPlaying(false);
+                  setLocalActiveStation(null);
                 }}
                 className="p-2 text-gray-400 hover:text-white transition"
                 aria-label="Fechar player"
