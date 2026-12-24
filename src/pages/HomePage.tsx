@@ -140,16 +140,13 @@ const SECTION_DISPLAY_COUNT = 12;
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
 
-// Faixa de audiência ao vivo (mínimo 100 e máximo em torno de 4.587)
 const MIN_LIVE_LISTENERS = 100;
 const MAX_LIVE_LISTENERS = 4587;
-const LISTENERS_UPDATE_INTERVAL_MS = 15 * 1000; // Atualiza a cada 15 segundos
+const LISTENERS_UPDATE_INTERVAL_MS = 15 * 1000;
 
-// Atualiza o Top 20 a cada 60 segundos
 const TOP20_REFRESH_INTERVAL_MS = 60 * 1000;
 const TOP20_HISTORY_STORAGE_KEY = 'radiojobs_top20_history_v3';
 
-// Diversidade gigantesca de estilos musicais (52 gêneros nacionais e internacionais)
 const TOP20_STYLE_QUERIES: { label: string; query: string }[] = [
   { label: 'Sertanejo', query: 'sertanejo universitario' },
   { label: 'Moda de Viola', query: 'sertanejo raiz viola' },
@@ -278,9 +275,6 @@ const fetchItunesMusicVideos = async (term: string, limit = 8): Promise<MusicCli
   return [];
 };
 
-// ============================================================================
-// INTEGRAÇÃO DEEZER API (VIA JSONP + CACHE)
-// ============================================================================
 const DEEZER_CACHE_TTL_MS = 1000 * 60 * 5;
 const deezerMemoryCache = new Map<string, DeezerNowPlaying>();
 
@@ -419,7 +413,6 @@ const shuffleArray = <T,>(arr: T[]): T[] => {
   return copy;
 };
 
-// Seleciona 20 músicas de até 20 estilos DIFERENTES a cada atualização/reload
 const fetchDiverseTop20FromDeezer = async (
   seed: number,
   excludeIds: Set<number>
@@ -762,10 +755,8 @@ const generateRandomLiveListeners = (): number => {
   );
 };
 
-// Simula variação realista de pessoas entrando e saindo a cada 15s (entre 100 e 4.587)
 const fluctuateListenersCount = (current: number): number => {
   const direction = Math.random() < 0.5 ? -1 : 1;
-  // Oscilação entre 25 e 210 ouvintes por ciclo para parecer movimentação orgânica
   const magnitude = Math.floor(Math.random() * 186) + 25;
   let next = current + direction * magnitude;
 
@@ -1218,12 +1209,17 @@ const HomePage: React.FC = () => {
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
   const videoClipRef = useRef<HTMLVideoElement | null>(null);
   const videoContainerRef = useRef<HTMLDivElement | null>(null);
+  const clipSearchBoxRef = useRef<HTMLDivElement | null>(null);
 
   const adTimerRef = useRef<number | null>(null);
   const recTimerRef = useRef<number | null>(null);
   const recentTop20IdsRef = useRef<Set<number>>(new Set());
   const top20SeedRef = useRef<number>(Math.floor(Math.random() * 10000));
   const clipSearchSeqRef = useRef<number>(0);
+
+  // Referência para evitar que o refresh de 60s do Top 20 interrompa um clipe buscado
+  const clipPlaybackModeRef = useRef<'random' | 'search'>('random');
+  const clipSmartSearchSeqRef = useRef<number>(0);
 
   const [localActiveStation, setLocalActiveStation] = useState<ExtendedRadioStation | null>(null);
   const [localIsPlaying, setLocalIsPlaying] = useState(false);
@@ -1246,13 +1242,21 @@ const HomePage: React.FC = () => {
   const [top20Countdown, setTop20Countdown] = useState<number>(60);
   const [playingPreviewId, setPlayingPreviewId] = useState<number | null>(null);
 
-  // Player de Clipes: SOMENTE vídeos selecionados vindos de músicas do Top 20
+  // Player de Clipes + Busca Inteligente isolada
   const [currentClip, setCurrentClip] = useState<MusicClipItem | null>(null);
   const [currentTop20TrackId, setCurrentTop20TrackId] = useState<number | null>(null);
+  const [clipPlaybackMode, setClipPlaybackMode] = useState<'random' | 'search'>('random');
   const [loadingClip, setLoadingClip] = useState(true);
   const [isClipPlaying, setIsClipPlaying] = useState(false);
   const [clipAutoplayBlocked, setClipAutoplayBlocked] = useState(false);
   const [clipStatusMessage, setClipStatusMessage] = useState<string>('');
+
+  // Estados da Barra de Busca Inteligente de Videoclipes
+  const [clipSearchQuery, setClipSearchQuery] = useState('');
+  const [clipSearchResults, setClipSearchResults] = useState<MusicClipItem[]>([]);
+  const [isSearchingClips, setIsSearchingClips] = useState(false);
+  const [showClipSearchDropdown, setShowClipSearchDropdown] = useState(false);
+  const [clipSearchError, setClipSearchError] = useState('');
 
   const [isPlayingRecommendation, setIsPlayingRecommendation] = useState(false);
   const [recommendedTrack, setRecommendedTrack] = useState<DeezerChartTrack | null>(null);
@@ -1270,14 +1274,157 @@ const HomePage: React.FC = () => {
     generateRandomLiveListeners()
   );
 
-  // Busca exclusivamente um clipe em vídeo (imagem + vídeo) para uma música do Top 20,
-  // tentando outras faixas do Top 20 ou estilos caso a escolhida não tenha vídeo
+  // Fecha o dropdown da busca inteligente ao clicar fora
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        clipSearchBoxRef.current &&
+        !clipSearchBoxRef.current.contains(event.target as Node)
+      ) {
+        setShowClipSearchDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Busca inteligente com debounce (não interfere no vídeo que está tocando)
+  useEffect(() => {
+    const term = clipSearchQuery.trim();
+    if (term.length < 2) {
+      setClipSearchResults([]);
+      setClipSearchError('');
+      setIsSearchingClips(false);
+      return;
+    }
+
+    const seq = ++clipSmartSearchSeqRef.current;
+    setIsSearchingClips(true);
+    setClipSearchError('');
+
+    const debounceId = window.setTimeout(async () => {
+      try {
+        const results = await fetchItunesMusicVideos(term, 10);
+        if (seq !== clipSmartSearchSeqRef.current) return;
+        setClipSearchResults(results);
+        if (results.length === 0) {
+          setClipSearchError(`Nenhum videoclipe encontrado para "${term}".`);
+        }
+      } catch {
+        if (seq !== clipSmartSearchSeqRef.current) return;
+        setClipSearchError('Erro ao buscar videoclipes. Tente novamente.');
+      } finally {
+        if (seq === clipSmartSearchSeqRef.current) {
+          setIsSearchingClips(false);
+        }
+      }
+    }, 450);
+
+    return () => window.clearTimeout(debounceId);
+  }, [clipSearchQuery]);
+
+  // Reproduz um videoclipe vindo da busca inteligente sem interferir nos clipes aleatórios
+  const playSearchedClipInPlayer = useCallback(
+    (clip: MusicClipItem, shouldScroll = false) => {
+      ++clipSearchSeqRef.current; // cancela buscas aleatórias em andamento
+      clipPlaybackModeRef.current = 'search';
+      setClipPlaybackMode('search');
+      setCurrentTop20TrackId(null);
+      setClipStatusMessage('');
+      setClipAutoplayBlocked(false);
+      setShowClipSearchDropdown(false);
+
+      if (previewAudioRef.current && !previewAudioRef.current.paused) {
+        previewAudioRef.current.pause();
+        setPlayingPreviewId(null);
+      }
+
+      const clipToPlay: MusicClipItem = {
+        ...clip,
+        sourceLabel: 'Busca Inteligente',
+      };
+
+      setLoadingClip(false);
+      setCurrentClip(clipToPlay);
+
+      window.setTimeout(() => {
+        if (!videoClipRef.current) return;
+        const vid = videoClipRef.current;
+        vid.src = clipToPlay.videoUrl;
+        vid.load();
+        vid.muted = localMuted;
+        vid.volume = localMuted ? 0 : localVolume;
+        vid
+          .play()
+          .then(() => {
+            setIsClipPlaying(true);
+            setClipAutoplayBlocked(false);
+          })
+          .catch(() => {
+            vid.muted = true;
+            vid
+              .play()
+              .then(() => {
+                setIsClipPlaying(true);
+                setClipAutoplayBlocked(true);
+              })
+              .catch(() => {
+                setIsClipPlaying(false);
+                setClipAutoplayBlocked(true);
+              });
+          });
+      }, 80);
+
+      if (shouldScroll) {
+        videoContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    },
+    [localMuted, localVolume]
+  );
+
+  // Submissão manual da busca (Enter ou botão Buscar)
+  const handleClipSearchSubmit = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      const term = clipSearchQuery.trim();
+      if (term.length < 2) return;
+
+      setShowClipSearchDropdown(true);
+      if (clipSearchResults.length > 0) {
+        playSearchedClipInPlayer(clipSearchResults[0], false);
+        return;
+      }
+
+      const seq = ++clipSmartSearchSeqRef.current;
+      setIsSearchingClips(true);
+      setClipSearchError('');
+      try {
+        const results = await fetchItunesMusicVideos(term, 10);
+        if (seq !== clipSmartSearchSeqRef.current) return;
+        setClipSearchResults(results);
+        if (results.length > 0) {
+          playSearchedClipInPlayer(results[0], false);
+        } else {
+          setClipSearchError(`Nenhum videoclipe encontrado para "${term}".`);
+        }
+      } finally {
+        if (seq === clipSmartSearchSeqRef.current) {
+          setIsSearchingClips(false);
+        }
+      }
+    },
+    [clipSearchQuery, clipSearchResults, playSearchedClipInPlayer]
+  );
+
+  // Busca exclusivamente um clipe em vídeo (imagem + vídeo) para uma música do Top 20
   const playTop20TrackInClipPlayer = useCallback(
     async (
       track: DeezerChartTrack,
       fallbackPool: DeezerChartTrack[] = [],
       shouldScroll = false
     ) => {
+      clipPlaybackModeRef.current = 'random';
+      setClipPlaybackMode('random');
       const searchSeq = ++clipSearchSeqRef.current;
 
       if (previewAudioRef.current && !previewAudioRef.current.paused) {
@@ -1318,7 +1465,6 @@ const HomePage: React.FC = () => {
           }
         }
 
-        // Se nenhuma faixa do Top 20 teve clipe direto, busca por estilos variados até achar um vídeo real
         if (!matchedClip) {
           const randomStyles = shuffleArray(TOP20_STYLE_QUERIES).slice(0, 5);
           for (const st of randomStyles) {
@@ -1405,6 +1551,24 @@ const HomePage: React.FC = () => {
     [playTop20TrackInClipPlayer]
   );
 
+  // Avança para o próximo clipe respeitando o modo atual (busca ou aleatório)
+  const handleNextClip = useCallback(() => {
+    if (clipPlaybackModeRef.current === 'search' && clipSearchResults.length > 0) {
+      const currentIdx = clipSearchResults.findIndex((c) => c.id === currentClip?.id);
+      const nextIdx = (currentIdx + 1) % clipSearchResults.length;
+      playSearchedClipInPlayer(clipSearchResults[nextIdx], false);
+      return;
+    }
+    playRandomTrackFromTop20(deezerTop20, currentTop20TrackId);
+  }, [
+    clipSearchResults,
+    currentClip?.id,
+    deezerTop20,
+    currentTop20TrackId,
+    playSearchedClipInPlayer,
+    playRandomTrackFromTop20,
+  ]);
+
   const handleToggleClipPlay = useCallback(() => {
     if (!currentClip || !videoClipRef.current) return;
     const vid = videoClipRef.current;
@@ -1445,7 +1609,7 @@ const HomePage: React.FC = () => {
       } else {
         setLoadingTop20(true);
         if (forceNewOnReload) {
-          top20SeedRef.current = Math.floor(Math.random() * 100000) + Date.now() % 997;
+          top20SeedRef.current = Math.floor(Math.random() * 100000) + (Date.now() % 997);
         }
       }
 
@@ -1492,8 +1656,10 @@ const HomePage: React.FC = () => {
             // Ignora erro de quota
           }
 
-          // Sempre sorteia e toca uma música aleatória do novo Top 20 no Player de Clipes
-          playRandomTrackFromTop20(tracks);
+          // Só sorteia clipe aleatório se NÃO estiver tocando um clipe da busca inteligente
+          if (clipPlaybackModeRef.current === 'random') {
+            playRandomTrackFromTop20(tracks);
+          }
         }
       } catch (err) {
         console.warn('Erro ao carregar Top 20 Músicas Rádio Jobs:', err);
@@ -1505,7 +1671,6 @@ const HomePage: React.FC = () => {
     [playRandomTrackFromTop20]
   );
 
-  // Carrega novas músicas ao abrir/atualizar a página e renova o Top 20 a cada 60 segundos
   useEffect(() => {
     loadDeezerTop20(false, true);
 
@@ -1613,7 +1778,6 @@ const HomePage: React.FC = () => {
     [stationListenersMap, defaultGlobalListeners]
   );
 
-  // Oscila a contagem de ouvintes/espectadores a cada 15 segundos (entre 100 e 4.587)
   useEffect(() => {
     const interval = window.setInterval(() => {
       setDefaultGlobalListeners((prev) => fluctuateListenersCount(prev));
@@ -3911,7 +4075,7 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* TOP 20 MÚSICAS RÁDIO JOBS (ATUALIZA A CADA 60s E AO RECARREGAR) */}
+      {/* TOP 20 MÚSICAS RÁDIO JOBS */}
       <section className="w-full max-w-[1515px] mx-auto px-4 mb-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4 md:mb-6">
           <div className="flex items-center gap-2.5">
@@ -3989,7 +4153,8 @@ const HomePage: React.FC = () => {
             {deezerTop20.map((track) => {
               const isPreviewPlaying =
                 playingPreviewId === track.id && !isPlayingRecommendation;
-              const isPlayingInClip = currentTop20TrackId === track.id;
+              const isPlayingInClip =
+                clipPlaybackMode === 'random' && currentTop20TrackId === track.id;
               const badgeColor =
                 track.rank === 1
                   ? 'bg-yellow-400 text-gray-950'
@@ -4099,62 +4264,192 @@ const HomePage: React.FC = () => {
         )}
       </section>
 
-      {/* PLAYER DE CLIPES RÁDIO JOBS (SOMENTE CLIPES EM VÍDEO SELECIONADOS DO TOP 20) */}
+      {/* PLAYER DE CLIPES RÁDIO JOBS + BARRA DE BUSCA INTELIGENTE ISOLADA */}
       <section ref={videoContainerRef} className="w-full max-w-[1515px] mx-auto px-4 mb-12">
         <div className="rounded-3xl bg-gradient-to-br from-gray-950 via-green-950 to-slate-950 text-white border-2 border-yellow-400/90 shadow-2xl overflow-hidden">
-          <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-yellow-400 text-gray-950 flex items-center justify-center shadow-md flex-shrink-0">
-                <Film className="w-5 h-5" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-base sm:text-xl font-extrabold text-white">
-                    Player de Clipes Rádio Jobs
-                  </h3>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-red-600 text-white">
-                    <Shuffle className="w-3 h-3" />
-                    Só Clipes em Vídeo • Top 20
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-600/20 text-red-200 border border-red-400/50">
-                    <span className="relative flex h-2 w-2">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
-                    </span>
-                    <Users className="w-3 h-3 text-red-300" />
-                    <span>{globalLiveListenersFormatted} ouvintes assistindo</span>
-                  </span>
+          <div className="px-4 sm:px-6 py-4 border-b border-white/10 flex flex-col gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-yellow-400 text-gray-950 flex items-center justify-center shadow-md flex-shrink-0">
+                  <Film className="w-5 h-5" />
                 </div>
-                <p className="text-xs text-green-200">
-                  Exibe exclusivamente clipes com imagem/vídeo selecionados do Top 20 ({TOP20_STYLE_QUERIES.length}+ estilos)
-                </p>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base sm:text-xl font-extrabold text-white">
+                      Player de Clipes Rádio Jobs
+                    </h3>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                        clipPlaybackMode === 'search'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-red-600 text-white'
+                      }`}
+                    >
+                      {clipPlaybackMode === 'search' ? (
+                        <>
+                          <Search className="w-3 h-3" />
+                          Modo Busca Inteligente
+                        </>
+                      ) : (
+                        <>
+                          <Shuffle className="w-3 h-3" />
+                          Só Clipes em Vídeo • Top 20
+                        </>
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-red-600/20 text-red-200 border border-red-400/50">
+                      <span className="relative flex h-2 w-2">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
+                        <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
+                      </span>
+                      <Users className="w-3 h-3 text-red-300" />
+                      <span>{globalLiveListenersFormatted} ouvintes assistindo</span>
+                    </span>
+                  </div>
+                  <p className="text-xs text-green-200">
+                    {clipPlaybackMode === 'search'
+                      ? 'Reproduzindo seu clipe pesquisado — os clipes aleatórios do Top 20 não vão interromper.'
+                      : `Exibe exclusivamente clipes com imagem/vídeo selecionados do Top 20 (${TOP20_STYLE_QUERIES.length}+ estilos)`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                  disabled={loadingClip || deezerTop20.length === 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 hover:bg-yellow-300 text-gray-950 shadow-md transition active:scale-95 disabled:opacity-50"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>
+                    {clipPlaybackMode === 'search'
+                      ? 'Voltar aos Aleatórios'
+                      : 'Sortear Clipe do Top 20'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = videoContainerRef.current;
+                    if (el && el.requestFullscreen) {
+                      el.requestFullscreen().catch(() => {});
+                    }
+                  }}
+                  aria-label="Tela cheia do player de clipes"
+                  className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition"
+                >
+                  <Maximize2 className="w-4 h-4" />
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-                disabled={loadingClip || deezerTop20.length === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-extrabold bg-yellow-400 hover:bg-yellow-300 text-gray-950 shadow-md transition active:scale-95 disabled:opacity-50"
-              >
-                <Shuffle className="w-3.5 h-3.5" />
-                <span>Sortear Clipe do Top 20</span>
-              </button>
+            {/* BARRA DE BUSCA INTELIGENTE DE VIDEOCLIPES */}
+            <div ref={clipSearchBoxRef} className="relative w-full">
+              <form onSubmit={handleClipSearchSubmit} className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-yellow-300 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={clipSearchQuery}
+                    onFocus={() => {
+                      if (clipSearchQuery.trim().length >= 2) {
+                        setShowClipSearchDropdown(true);
+                      }
+                    }}
+                    onChange={(e) => {
+                      setClipSearchQuery(e.target.value);
+                      setShowClipSearchDropdown(true);
+                    }}
+                    placeholder="Busca inteligente de videoclipes (ex: Gusttavo Lima, Queen, Coldplay, Anitta)..."
+                    className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-white/10 border border-white/20 text-sm text-white placeholder:text-gray-300 focus:outline-none focus:border-yellow-400 focus:bg-white/15 transition"
+                  />
+                  {clipSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClipSearchQuery('');
+                        setClipSearchResults([]);
+                        setClipSearchError('');
+                        setShowClipSearchDropdown(false);
+                      }}
+                      aria-label="Limpar busca de clipe"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-300 hover:text-white"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const el = videoContainerRef.current;
-                  if (el && el.requestFullscreen) {
-                    el.requestFullscreen().catch(() => {});
-                  }
-                }}
-                aria-label="Tela cheia do player de clipes"
-                className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
+                <button
+                  type="submit"
+                  disabled={isSearchingClips || clipSearchQuery.trim().length < 2}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold bg-green-600 hover:bg-green-500 text-white transition active:scale-95 disabled:opacity-50 flex-shrink-0"
+                >
+                  {isSearchingClips ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Search className="w-4 h-4" />
+                  )}
+                  <span className="hidden sm:inline">Buscar Clipe</span>
+                </button>
+              </form>
+
+              {/* DROPDOWN DE RESULTADOS DA BUSCA INTELIGENTE */}
+              {showClipSearchDropdown && clipSearchQuery.trim().length >= 2 && (
+                <div className="absolute left-0 right-0 top-full mt-2 z-40 rounded-2xl bg-gray-950 border border-yellow-400/60 shadow-2xl overflow-hidden max-h-80 overflow-y-auto">
+                  {isSearchingClips ? (
+                    <div className="p-4 flex items-center justify-center gap-2 text-xs text-yellow-300 font-semibold">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Buscando videoclipes...</span>
+                    </div>
+                  ) : clipSearchResults.length > 0 ? (
+                    <div className="divide-y divide-white/10">
+                      {clipSearchResults.map((clip) => {
+                        const isActiveSearchClip = currentClip?.id === clip.id;
+                        return (
+                          <button
+                            key={clip.id}
+                            type="button"
+                            onClick={() => playSearchedClipInPlayer(clip, false)}
+                            className={`w-full px-3.5 py-2.5 flex items-center gap-3 text-left transition ${
+                              isActiveSearchClip
+                                ? 'bg-yellow-400/20'
+                                : 'hover:bg-white/10'
+                            }`}
+                          >
+                            <img
+                              src={clip.coverUrl || FALLBACK_RADIO_LOGO}
+                              alt={`${clip.artist} - ${clip.title}`}
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = FALLBACK_RADIO_LOGO;
+                              }}
+                              className="w-11 h-11 rounded-lg object-cover border border-white/20 flex-shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs sm:text-sm font-bold text-white truncate">
+                                {clip.title}
+                              </p>
+                              <p className="text-[11px] text-yellow-300 truncate">
+                                {clip.artist} • {clip.genre}
+                              </p>
+                            </div>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-yellow-400 text-gray-950 flex-shrink-0">
+                              <Play className="w-3 h-3 fill-current" />
+                              Tocar
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-4 text-center text-xs text-gray-300">
+                      {clipSearchError || 'Nenhum videoclipe encontrado.'}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -4178,8 +4473,8 @@ const HomePage: React.FC = () => {
                     poster={currentClip.coverUrl}
                     onPlay={() => setIsClipPlaying(true)}
                     onPause={() => setIsClipPlaying(false)}
-                    onEnded={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
-                    onError={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                    onEnded={handleNextClip}
+                    onError={handleNextClip}
                     className="w-full h-full object-contain bg-black"
                   />
 
@@ -4262,7 +4557,7 @@ const HomePage: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => playRandomTrackFromTop20(deezerTop20, currentTop20TrackId)}
+                      onClick={handleNextClip}
                       className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold bg-white/10 hover:bg-white/20 text-white transition"
                     >
                       <SkipForward className="w-4 h-4" />
