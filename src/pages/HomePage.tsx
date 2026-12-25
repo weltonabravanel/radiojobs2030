@@ -141,7 +141,7 @@ const SECTION_DISPLAY_COUNT = 12;
 
 const CLIP_PLAY_LIMIT_SECONDS = 30; // Cada clipe toca apenas 30s e pula para o próximo
 const CLIP_AUTO_SWITCH_SECONDS = 30; // Sincronizado com o limite de 30s por clipe
-const QR_CODE_DELAY_SECONDS = 30 * 60; // Exibe o QR Code no player após 30 minutos (1800s)
+const QR_CODE_DELAY_SECONDS = 2 * 60; // Exibe o QR Code no player após 30 minutos (2minutos)
 
 const RECOMMENDATION_DURATION_SECONDS = 30;
 const RECOMMENDATION_SKIP_AFTER_SECONDS = 5;
